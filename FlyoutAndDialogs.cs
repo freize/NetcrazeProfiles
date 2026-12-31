@@ -160,6 +160,12 @@ namespace NetcrazeProfiles
         private readonly string _tempSwitchLabel;
         private readonly string _tempTargetLabel;
         private int _pingMs;
+        private SpeedTracker _speedTracker;
+        private PingTracker _pingTracker;
+        private SystemStatsTracker _sysTracker;
+        private string _selectedChartKey = SpeedTracker.AllSeriesKey;
+        private Action<string> _onChartKeyChanged;
+        private Action _onOpenMonitor;
         private List<double> _rxHistory;
         private List<double> _txHistory;
         private double _rxRate;
@@ -174,8 +180,18 @@ namespace NetcrazeProfiles
         private readonly Action _onRefresh;
         private readonly Action _onOpenSettings;
 
+        private class ChartChip
+        {
+            public string Key;
+            public string Label;
+            public Rectangle Rect;
+        }
+
         private readonly List<HitRegion> _hits = new List<HitRegion>();
+        private readonly List<ChartChip> _chartChips = new List<ChartChip>();
         private readonly List<PolicyInfo> _tilePolicies = new List<PolicyInfo>();
+        private Rectangle _sparkBodyRect;
+        private Rectangle _sparkExpandRect;
         private bool _acrylicActive;
         private float _s = 1.0f;
         private Color _accentFill;
@@ -279,6 +295,7 @@ namespace NetcrazeProfiles
             _tempSwitchUntilUtc = tempSwitchUntilUtc;
             _tempSwitchLabel = tempSwitchLabel ?? "";
             _pingMs = pingMs;
+            _speedTracker = speedTracker;
             if (speedTracker != null)
             {
                 _rxHistory = new List<double>(speedTracker.RxHistory);
@@ -388,12 +405,31 @@ namespace NetcrazeProfiles
             return ResolveShortPolicyLabel(id);
         }
 
+        public void AttachTelemetry(
+            PingTracker pingTracker,
+            SystemStatsTracker sysTracker,
+            string selectedChartKey,
+            Action<string> onChartKeyChanged,
+            Action onOpenMonitor)
+        {
+            _pingTracker = pingTracker;
+            _sysTracker = sysTracker;
+            if (!string.IsNullOrEmpty(selectedChartKey))
+                _selectedChartKey = selectedChartKey;
+            _onChartKeyChanged = onChartKeyChanged;
+            _onOpenMonitor = onOpenMonitor;
+            ComputeLayout();
+            PositionNearTray();
+            Invalidate();
+        }
+
         public void UpdateLiveStats(int pingMs, SpeedTracker speedTracker)
         {
             if (IsDisposed) return;
             _pingMs = pingMs;
             if (speedTracker != null)
             {
+                _speedTracker = speedTracker;
                 _rxHistory = new List<double>(speedTracker.RxHistory);
                 _txHistory = new List<double>(speedTracker.TxHistory);
                 _rxRate = speedTracker.RxRate;
@@ -492,10 +528,99 @@ namespace NetcrazeProfiles
             }
 
             _showSparkCard = !_awayMode && (_hasSpeed || _statusOk);
+            _chartChips.Clear();
+            _sparkBodyRect = Rectangle.Empty;
+            _sparkExpandRect = Rectangle.Empty;
             if (_showSparkCard)
             {
                 _sparkY = y;
-                _sparkH = S(62);
+                _sparkH = S(92);
+
+                Rectangle sparkCard = new Rectangle(_pad, _sparkY, _innerW, _sparkH);
+                // Expand icon button (top-right inside sparkline card)
+                _sparkExpandRect = new Rectangle(sparkCard.Right - S(28), sparkCard.Top + S(4), S(22), S(20));
+                _hits.Add(new HitRegion
+                {
+                    Id = "spark_expand",
+                    Rect = _sparkExpandRect,
+                    OnClick = () =>
+                    {
+                        Close();
+                        if (_onOpenMonitor != null) _onOpenMonitor();
+                    }
+                });
+
+                // Build mini selector chips along the bottom of the sparkline card
+                List<ChartChip> rawChips = new List<ChartChip>();
+                rawChips.Add(new ChartChip { Key = SpeedTracker.AllSeriesKey, Label = L.T("All", "Все") });
+                for (int i = 0; i < _wans.Count && i < 3; i++)
+                {
+                    WanInfo wi = _wans[i];
+                    if (wi == null || string.IsNullOrEmpty(wi.Id)) continue;
+                    rawChips.Add(new ChartChip { Key = wi.Id, Label = TelemetryFormat.ShortWanName(wi.DisplayName, 10) });
+                }
+                if (_pingTracker != null)
+                    rawChips.Add(new ChartChip { Key = "__PING__", Label = L.T("Ping", "Пинг") });
+                if (_sysTracker != null && _sysTracker.HasData)
+                    rawChips.Add(new ChartChip { Key = "__SYS__", Label = "CPU" });
+
+                bool selectedExists = false;
+                for (int i = 0; i < rawChips.Count; i++)
+                {
+                    if (string.Equals(rawChips[i].Key, _selectedChartKey, StringComparison.OrdinalIgnoreCase))
+                    {
+                        selectedExists = true;
+                        break;
+                    }
+                }
+                if (!selectedExists) _selectedChartKey = SpeedTracker.AllSeriesKey;
+
+                int chipY = sparkCard.Bottom - S(23);
+                int chipH = S(17);
+                int chipX = sparkCard.Left + S(10);
+                int chipGap = S(4);
+                int maxChipRight = sparkCard.Right - S(10);
+                using (Bitmap tmp = new Bitmap(1, 1))
+                using (Graphics mg = Graphics.FromImage(tmp))
+                using (Font cf = MakeUiFont(9.7f, FontStyle.Bold))
+                {
+                    for (int i = 0; i < rawChips.Count; i++)
+                    {
+                        SizeF sz = mg.MeasureString(rawChips[i].Label, cf);
+                        int cw = Math.Max(S(32), (int)Math.Ceiling(sz.Width) + S(11));
+                        if (chipX + cw > maxChipRight) break;
+                        ChartChip chip = rawChips[i];
+                        chip.Rect = new Rectangle(chipX, chipY, cw, chipH);
+                        _chartChips.Add(chip);
+                        string keyCopy = chip.Key;
+                        _hits.Add(new HitRegion
+                        {
+                            Id = "chip_" + i,
+                            Rect = chip.Rect,
+                            OnClick = () =>
+                            {
+                                _selectedChartKey = keyCopy;
+                                if (_onChartKeyChanged != null) _onChartKeyChanged(keyCopy);
+                                Invalidate();
+                            }
+                        });
+                        chipX += cw + chipGap;
+                    }
+                }
+
+                // Chart body hit region (added AFTER chips and expand icon so they take priority)
+                _sparkBodyRect = new Rectangle(sparkCard.Left + S(8), sparkCard.Top + S(24), sparkCard.Width - S(16), Math.Max(S(24), chipY - (sparkCard.Top + S(26))));
+                _hits.Add(new HitRegion
+                {
+                    Id = "spark_body",
+                    Rect = _sparkBodyRect,
+                    OnClick = () =>
+                    {
+                        Close();
+                        if (_onOpenMonitor != null) _onOpenMonitor();
+                    }
+                });
+
                 y += _sparkH + S(10);
             }
 
@@ -1293,20 +1418,41 @@ namespace NetcrazeProfiles
 
         private void DrawSparkline(Graphics g, Rectangle card, Color textMuted, Color dividerCol)
         {
-            Color rxCol = _p.IsDark ? Color.FromArgb(52, 211, 153) : Color.FromArgb(5, 150, 105);
-            Color txCol = _p.IsDark ? Color.FromArgb(96, 165, 250) : Color.FromArgb(37, 99, 235);
+            bool dark = _p.IsDark;
+            Color rxCol = dark ? Color.FromArgb(52, 211, 153) : Color.FromArgb(5, 150, 105);
+            Color txCol = dark ? Color.FromArgb(96, 165, 250) : Color.FromArgb(37, 99, 235);
+            Color cpuCol = dark ? Color.FromArgb(167, 139, 250) : Color.FromArgb(124, 58, 237);
+            Color ramCol = dark ? Color.FromArgb(251, 191, 36) : Color.FromArgb(217, 119, 6);
+            Color textPrimary = dark ? Color.FromArgb(250, 250, 250) : Color.FromArgb(24, 24, 24);
 
-            string rxText = _hasSpeed ? ("↓ " + SpeedTracker.FormatSpeed(_rxRate)) : "↓ —";
-            string txText = _hasSpeed ? ("↑ " + SpeedTracker.FormatSpeed(_txRate)) : "↑ —";
-            using (Font bold = MakeUiFont(11.3f, FontStyle.Bold))
+            // Subtle hover border highlight when hovering the clickable chart area
+            if (_hoverId == "spark_body")
             {
-                using (Brush br = new SolidBrush(rxCol))
-                    g.DrawString(rxText, bold, br, new RectangleF(card.Left + S(12), card.Top + S(6), card.Width / 2 - S(12), S(16)), MakeTrimFormat(StringAlignment.Near));
-                using (Brush bt = new SolidBrush(txCol))
-                    g.DrawString(txText, bold, bt, new RectangleF(card.Left + card.Width / 2, card.Top + S(6), card.Width / 2 - S(12), S(16)), MakeTrimFormat(StringAlignment.Far));
+                using (GraphicsPath hp = ThemeHelper.CreateRoundedRect(card, S(8)))
+                using (Brush hb = new SolidBrush(Color.FromArgb(dark ? 10 : 12, dark ? 255 : 0, dark ? 255 : 0, dark ? 255 : 0)))
+                    g.FillPath(hb, hp);
             }
 
-            Rectangle chart = new Rectangle(card.Left + S(12), card.Top + S(26), card.Width - S(24), Math.Max(S(14), card.Height - S(34)));
+            // Expand button (top-right)
+            if (!_sparkExpandRect.IsEmpty)
+            {
+                bool expHov = _hoverId == "spark_expand" || _hoverId == "spark_body";
+                if (_hoverId == "spark_expand")
+                {
+                    using (GraphicsPath ep = ThemeHelper.CreateRoundedRect(_sparkExpandRect, S(4)))
+                    using (Brush eb = new SolidBrush(Color.FromArgb(dark ? 32 : 20, dark ? 255 : 0, dark ? 255 : 0, dark ? 255 : 0)))
+                        g.FillPath(eb, ep);
+                }
+                if (ThemeHelper.HasIconFont)
+                {
+                    using (Font icf = MakeIconFontPx(10.0f))
+                    using (Brush ib = new SolidBrush(expHov ? textPrimary : Color.FromArgb(150, textMuted.R, textMuted.G, textMuted.B)))
+                        g.DrawString(FluentGlyphs.Expand, icf, ib, _sparkExpandRect, MakeCenterFormat());
+                }
+            }
+
+            int rightReserve = S(30);
+            Rectangle chart = new Rectangle(card.Left + S(12), card.Top + S(27), card.Width - S(24), Math.Max(S(24), card.Height - S(56)));
             using (Pen grid = new Pen(dividerCol, 1f))
             {
                 grid.DashStyle = DashStyle.Dot;
@@ -1314,22 +1460,210 @@ namespace NetcrazeProfiles
                 g.DrawLine(grid, chart.Left, chart.Bottom, chart.Right, chart.Bottom);
             }
 
-            int count = Math.Max(_rxHistory != null ? _rxHistory.Count : 0, _txHistory != null ? _txHistory.Count : 0);
-            if (count < 2)
+            if (string.Equals(_selectedChartKey, "__PING__", StringComparison.OrdinalIgnoreCase))
             {
-                using (Font f = MakeUiFont(11.0f, FontStyle.Regular))
-                using (Brush bm = new SolidBrush(textMuted))
-                    g.DrawString(L.T("collecting samples...", "сбор статистики..."), f, bm, chart, MakeCenterFormat());
-                return;
+                DateTime now = DateTime.UtcNow;
+                TimeSpan win = TimeSpan.FromMinutes(5);
+                List<PingPoint> ppts = _pingTracker != null ? _pingTracker.GetRecent(28) : new List<PingPoint>();
+                PingStats pst = _pingTracker != null ? _pingTracker.GetStats(now, win) : new PingStats();
+                Color pCol = _pingMs != int.MinValue ? PingMonitor.LatencyColor(_pingMs, rxCol) : ramCol;
+
+                string leftTxt = _pingMs != int.MinValue ? PingMonitor.Format(_pingMs) : "—";
+                string rightTxt = pst.HasData && pst.MaxMs > 0
+                    ? (pst.MinMs + "/" + pst.AvgMs + "/" + pst.MaxMs + L.T(" ms", " мс") + (pst.LossPct > 0 ? (" · " + pst.LossPct.ToString("0.#", System.Globalization.CultureInfo.InvariantCulture) + "%") : ""))
+                    : L.T("latency", "задержка");
+
+                using (Font bold = MakeUiFont(11.1f, FontStyle.Bold))
+                using (Brush br = new SolidBrush(pCol))
+                    g.DrawString(leftTxt, bold, br, new RectangleF(card.Left + S(12), card.Top + S(6), S(90), S(16)), MakeTrimFormat(StringAlignment.Near));
+                using (Font rf = MakeUiFont(10.0f, FontStyle.Regular))
+                using (Brush rm = new SolidBrush(pst.LossPct > 0 ? Color.FromArgb(248, 113, 113) : textMuted))
+                    g.DrawString(rightTxt, rf, rm, new RectangleF(card.Left + S(88), card.Top + S(6), card.Width - S(88) - rightReserve, S(16)), MakeTrimFormat(StringAlignment.Far));
+
+                if (ppts.Count < 2)
+                {
+                    using (Font f = MakeUiFont(10.5f, FontStyle.Regular))
+                    using (Brush bm = new SolidBrush(textMuted))
+                        g.DrawString(L.T("collecting ping...", "сбор пинга..."), f, bm, chart, MakeCenterFormat());
+                }
+                else
+                {
+                    double maxMs = 40.0;
+                    for (int i = 0; i < ppts.Count; i++) { if (ppts[i].Ms > maxMs) maxMs = ppts[i].Ms; }
+                    maxMs *= 1.2;
+                    DrawPingSparkSeries(g, chart, ppts, maxMs, pCol, SF(1.6f));
+                }
+            }
+            else if (string.Equals(_selectedChartKey, "__SYS__", StringComparison.OrdinalIgnoreCase))
+            {
+                bool hasSys = _sysTracker != null && _sysTracker.HasData;
+                string cpuTxt = hasSys ? ("CPU " + Math.Round(_sysTracker.CpuPct).ToString(System.Globalization.CultureInfo.InvariantCulture) + "%") : "CPU —";
+                string ramTxt = hasSys ? ("RAM " + Math.Round(_sysTracker.RamPct).ToString(System.Globalization.CultureInfo.InvariantCulture) + "%") : "RAM —";
+                using (Font bold = MakeUiFont(11.1f, FontStyle.Bold))
+                {
+                    using (Brush bc = new SolidBrush(cpuCol))
+                        g.DrawString(cpuTxt, bold, bc, new RectangleF(card.Left + S(12), card.Top + S(6), S(105), S(16)), MakeTrimFormat(StringAlignment.Near));
+                    using (Brush br = new SolidBrush(ramCol))
+                        g.DrawString(ramTxt, bold, br, new RectangleF(card.Left + S(115), card.Top + S(6), card.Width - S(115) - rightReserve, S(16)), MakeTrimFormat(StringAlignment.Far));
+                }
+
+                List<double> cpuH = _sysTracker != null ? _sysTracker.GetRecentCpu(28) : new List<double>();
+                List<double> ramH = _sysTracker != null ? _sysTracker.GetRecentRam(28) : new List<double>();
+                if (cpuH.Count < 2)
+                {
+                    using (Font f = MakeUiFont(10.5f, FontStyle.Regular))
+                    using (Brush bm = new SolidBrush(textMuted))
+                        g.DrawString(L.T("collecting samples...", "сбор статистики..."), f, bm, chart, MakeCenterFormat());
+                }
+                else
+                {
+                    DrawSparkSeries(g, chart, ramH, 100.0, ramCol, 28, SF(1.5f));
+                    DrawSparkSeries(g, chart, cpuH, 100.0, cpuCol, 48, SF(1.6f));
+                }
+            }
+            else
+            {
+                List<double> rxH = _rxHistory;
+                List<double> txH = _txHistory;
+                double rxNow = _rxRate;
+                double txNow = _txRate;
+                bool hasSpd = _hasSpeed;
+
+                if (_speedTracker != null)
+                {
+                    WanSeries ws = string.Equals(_selectedChartKey, SpeedTracker.AllSeriesKey, StringComparison.OrdinalIgnoreCase)
+                        ? _speedTracker.GetTotalSeries()
+                        : _speedTracker.GetSeries(_selectedChartKey);
+                    if (ws != null)
+                    {
+                        rxH = ws.GetRecentRx(24);
+                        txH = ws.GetRecentTx(24);
+                        rxNow = ws.RxRate;
+                        txNow = ws.TxRate;
+                        hasSpd = ws.HasSpeed;
+                    }
+                }
+
+                string rxText = hasSpd ? ("↓ " + SpeedTracker.FormatSpeed(rxNow)) : "↓ —";
+                string txText = hasSpd ? ("↑ " + SpeedTracker.FormatSpeed(txNow)) : "↑ —";
+                using (Font bold = MakeUiFont(11.1f, FontStyle.Bold))
+                {
+                    using (Brush br = new SolidBrush(rxCol))
+                        g.DrawString(rxText, bold, br, new RectangleF(card.Left + S(12), card.Top + S(6), (card.Width - rightReserve) / 2 - S(12), S(16)), MakeTrimFormat(StringAlignment.Near));
+                    using (Brush bt = new SolidBrush(txCol))
+                        g.DrawString(txText, bold, bt, new RectangleF(card.Left + (card.Width - rightReserve) / 2, card.Top + S(6), (card.Width - rightReserve) / 2 - S(2), S(16)), MakeTrimFormat(StringAlignment.Far));
+                }
+
+                int count = Math.Max(rxH != null ? rxH.Count : 0, txH != null ? txH.Count : 0);
+                if (count < 2)
+                {
+                    using (Font f = MakeUiFont(10.5f, FontStyle.Regular))
+                    using (Brush bm = new SolidBrush(textMuted))
+                        g.DrawString(L.T("collecting samples...", "сбор статистики..."), f, bm, chart, MakeCenterFormat());
+                }
+                else
+                {
+                    double maxVal = 10240.0;
+                    if (rxH != null) for (int i = 0; i < rxH.Count; i++) if (rxH[i] > maxVal) maxVal = rxH[i];
+                    if (txH != null) for (int i = 0; i < txH.Count; i++) if (txH[i] > maxVal) maxVal = txH[i];
+                    maxVal *= 1.15;
+
+                    DrawSparkSeries(g, chart, txH, maxVal, txCol, 30, SF(1.6f));
+                    DrawSparkSeries(g, chart, rxH, maxVal, rxCol, 48, SF(1.6f));
+                }
             }
 
-            double maxVal = 10240.0;
-            if (_rxHistory != null) for (int i = 0; i < _rxHistory.Count; i++) if (_rxHistory[i] > maxVal) maxVal = _rxHistory[i];
-            if (_txHistory != null) for (int i = 0; i < _txHistory.Count; i++) if (_txHistory[i] > maxVal) maxVal = _txHistory[i];
-            maxVal *= 1.15;
+            // Bottom mini selector chips
+            for (int i = 0; i < _chartChips.Count; i++)
+            {
+                ChartChip chip = _chartChips[i];
+                bool active = string.Equals(chip.Key, _selectedChartKey, StringComparison.OrdinalIgnoreCase);
+                string hid = "chip_" + i;
+                bool hov = _hoverId == hid;
+                if (active)
+                {
+                    using (GraphicsPath cp = ThemeHelper.CreateRoundedRect(chip.Rect, S(4)))
+                    using (Brush cb = new SolidBrush(Color.FromArgb(dark ? 54 : 38, _accentFill.R, _accentFill.G, _accentFill.B)))
+                    using (Pen pen = new Pen(Color.FromArgb(dark ? 110 : 88, _accentFill.R, _accentFill.G, _accentFill.B), 1f))
+                    {
+                        g.FillPath(cb, cp);
+                        g.DrawPath(pen, cp);
+                    }
+                }
+                else if (hov)
+                {
+                    using (GraphicsPath cp = ThemeHelper.CreateRoundedRect(chip.Rect, S(4)))
+                    using (Brush cb = new SolidBrush(Color.FromArgb(dark ? 28 : 20, dark ? 255 : 0, dark ? 255 : 0, dark ? 255 : 0)))
+                        g.FillPath(cb, cp);
+                }
+                Color fg = active ? (dark ? _accentFill : ThemeHelper.Blend(_accentFill, Color.Black, 0.25)) : (hov ? textPrimary : textMuted);
+                using (Font cf = MakeUiFont(9.7f, active ? FontStyle.Bold : FontStyle.Regular))
+                using (Brush tb = new SolidBrush(fg))
+                    g.DrawString(chip.Label, cf, tb, chip.Rect, MakeCenterFormat());
+            }
+        }
 
-            DrawSparkSeries(g, chart, _txHistory, maxVal, txCol, 30, SF(1.6f));
-            DrawSparkSeries(g, chart, _rxHistory, maxVal, rxCol, 48, SF(1.6f));
+        private static void DrawPingSparkSeries(Graphics g, Rectangle chart, List<PingPoint> pts, double maxMs, Color color, float penWidth)
+        {
+            if (pts == null || pts.Count < 2 || maxMs <= 0) return;
+            float dx = (float)chart.Width / (float)(pts.Count - 1);
+            List<double> seg = new List<double>();
+            List<float> segX = new List<float>();
+            Color lossRed = Color.FromArgb(248, 113, 113);
+
+            for (int i = 0; i < pts.Count; i++)
+            {
+                float x = chart.Left + i * dx;
+                if (pts[i].Ms < 0)
+                {
+                    DrawIndexedSparkSegment(g, chart, segX, seg, maxMs, color, 40, penWidth);
+                    seg.Clear();
+                    segX.Clear();
+                    using (Pen lp = new Pen(Color.FromArgb(165, lossRed.R, lossRed.G, lossRed.B), 1.3f))
+                        g.DrawLine(lp, x, chart.Top + 2, x, chart.Bottom);
+                }
+                else
+                {
+                    seg.Add(pts[i].Ms);
+                    segX.Add(x);
+                }
+            }
+            DrawIndexedSparkSegment(g, chart, segX, seg, maxMs, color, 40, penWidth);
+        }
+
+        private static void DrawIndexedSparkSegment(Graphics g, Rectangle chart, List<float> xs, List<double> ys, double maxVal, Color color, int fillAlpha, float penWidth)
+        {
+            if (ys.Count < 2) return;
+            PointF[] pts = new PointF[ys.Count];
+            for (int i = 0; i < ys.Count; i++)
+            {
+                double norm = ys[i] / maxVal;
+                if (norm < 0) norm = 0;
+                if (norm > 1) norm = 1;
+                pts[i] = new PointF(xs[i], chart.Bottom - (float)(norm * (chart.Height - 2)));
+            }
+            using (GraphicsPath area = new GraphicsPath())
+            {
+                area.AddLine(pts[0].X, chart.Bottom, pts[0].X, pts[0].Y);
+                area.AddLines(pts);
+                area.AddLine(pts[pts.Length - 1].X, pts[pts.Length - 1].Y, pts[pts.Length - 1].X, chart.Bottom);
+                area.CloseFigure();
+                using (LinearGradientBrush fb = new LinearGradientBrush(
+                    chart,
+                    Color.FromArgb(fillAlpha, color.R, color.G, color.B),
+                    Color.FromArgb(2, color.R, color.G, color.B),
+                    LinearGradientMode.Vertical))
+                {
+                    g.FillPath(fb, area);
+                }
+            }
+            using (Pen lp = new Pen(color, Math.Max(1.2f, penWidth)))
+            {
+                lp.LineJoin = LineJoin.Round;
+                lp.StartCap = LineCap.Round;
+                lp.EndCap = LineCap.Round;
+                g.DrawLines(lp, pts);
+            }
         }
 
         private static void DrawSparkSeries(Graphics g, Rectangle chart, List<double> values, double maxVal, Color color, int fillAlpha, float penWidth)

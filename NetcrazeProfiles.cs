@@ -2185,6 +2185,12 @@ namespace NetcrazeProfiles
             return list;
         }
 
+        public async Task<RouterSystemStats> GetSystemStatsAsync()
+        {
+            string raw = await GetJsonAsync("/rci/show/system");
+            return SystemStatsTracker.ParseJson(raw);
+        }
+
         public async Task WakeOnLanAsync(string mac)
         {
             string normMac = NetworkHelper.NormalizeMac(mac);
@@ -3347,6 +3353,9 @@ namespace NetcrazeProfiles
         private List<HostInfo> _cachedHosts = new List<HostInfo>();
         private List<WanInfo> _cachedWans = new List<WanInfo>();
         private readonly SpeedTracker _speedTracker = new SpeedTracker();
+        private readonly PingTracker _pingTracker = new PingTracker();
+        private readonly SystemStatsTracker _sysTracker = new SystemStatsTracker();
+        private string _selectedSparkKey = SpeedTracker.AllSeriesKey;
         private readonly Dictionary<string, bool> _lastWanState = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
         private bool _wanStateInitialized = false;
         private string _failoverWatchedWanId = "";
@@ -3377,6 +3386,7 @@ namespace NetcrazeProfiles
         private FlyoutForm _flyout;
         private FluentMenuForm _fluentMenu;
         private EventLogForm _logForm;
+        private MonitorForm _monitorForm;
         private DateTime _lastFlyoutClosedUtc = DateTime.MinValue;
         private DateTime _lastMenuClosedUtc = DateTime.MinValue;
 
@@ -3476,10 +3486,12 @@ namespace NetcrazeProfiles
             {
                 string host = string.IsNullOrWhiteSpace(_cfg.PingHost) ? "1.1.1.1" : _cfg.PingHost.Trim();
                 _pingMs = await PingMonitor.PingAsync(host);
+                _pingTracker.Add(_pingMs, DateTime.UtcNow);
             }
             catch
             {
                 _pingMs = -1;
+                _pingTracker.Add(-1, DateTime.UtcNow);
             }
             finally
             {
@@ -3494,6 +3506,17 @@ namespace NetcrazeProfiles
             {
                 try { _flyout.UpdateLiveStats(_pingMs, _speedTracker); } catch { }
             }
+            if (_monitorForm != null && !_monitorForm.IsDisposed)
+            {
+                try { _monitorForm.UpdateTelemetry(_speedTracker, _pingTracker, _sysTracker, _cachedWans, _statusOk, _awayMode); } catch { }
+            }
+        }
+
+        private void UpdateTimerInterval()
+        {
+            bool flyOpen = _flyout != null && !_flyout.IsDisposed;
+            bool monOpen = _monitorForm != null && !_monitorForm.IsDisposed;
+            _timer.Interval = (flyOpen || monOpen) ? 2000 : Math.Max(2, _cfg.PollIntervalSec) * 1000;
         }
 
         private string GetTempSwitchTargetPolicyId()
@@ -3858,6 +3881,7 @@ namespace NetcrazeProfiles
             items.Add(FluentMenuItemData.Separator());
 
             // Utilities & Exit
+            items.Add(FluentMenuItemData.ActionItem(L.T("Monitoring...", "Мониторинг..."), FluentGlyphs.Chart, OpenMonitor));
             items.Add(FluentMenuItemData.ActionItem(L.T("Event log...", "Журнал событий..."), FluentGlyphs.History, OpenEventLog));
             items.Add(FluentMenuItemData.ActionItem(L.T("Check for updates", "Проверить обновления"), FluentGlyphs.Sync, async () => await CheckUpdatesAsync(true)));
             items.Add(FluentMenuItemData.ActionItem(L.MenuRefresh, FluentGlyphs.Refresh, async () =>
@@ -4077,13 +4101,19 @@ namespace NetcrazeProfiles
                     await RunPingAsync();
                 },
                 async () => await OpenSettingsAsync());
+            _flyout.AttachTelemetry(
+                _pingTracker,
+                _sysTracker,
+                _selectedSparkKey,
+                (key) => { _selectedSparkKey = string.IsNullOrEmpty(key) ? SpeedTracker.AllSeriesKey : key; },
+                OpenMonitor);
             _flyout.FormClosed += (s, e) =>
             {
                 _lastFlyoutClosedUtc = DateTime.UtcNow;
                 _flyout = null;
-                _timer.Interval = Math.Max(2, _cfg.PollIntervalSec) * 1000;
+                UpdateTimerInterval();
             };
-            _timer.Interval = 2000;
+            UpdateTimerInterval();
             _flyout.Show();
             _flyout.Activate();
 
@@ -4238,6 +4268,42 @@ namespace NetcrazeProfiles
             finally
             {
                 _busy = false;
+            }
+        }
+
+        private void OpenMonitor()
+        {
+            if (_monitorForm != null && !_monitorForm.IsDisposed)
+            {
+                _monitorForm.BringToFront();
+                _monitorForm.Activate();
+                return;
+            }
+            _monitorForm = new MonitorForm(
+                _cfg,
+                _speedTracker,
+                _pingTracker,
+                _sysTracker,
+                _cachedWans,
+                _statusOk,
+                _awayMode,
+                () =>
+                {
+                    Task u1 = RefreshStatusAsync(true);
+                    Task u2 = RunPingAsync();
+                });
+            _monitorForm.FormClosed += (s, e) =>
+            {
+                _monitorForm = null;
+                UpdateTimerInterval();
+            };
+            _timer.Interval = 2000;
+            _monitorForm.Show();
+            _monitorForm.Activate();
+
+            if (IsConfigured() && !_busy && !_authPaused && !_awayMode && (DateTime.UtcNow - _lastRouterRefresh).TotalSeconds >= 1.5)
+            {
+                Task unused = RefreshStatusAsync(false);
             }
         }
 
@@ -4440,7 +4506,8 @@ namespace NetcrazeProfiles
             }
 
             bool flyoutOpen = _flyout != null && !_flyout.IsDisposed;
-            int pingEvery = flyoutOpen ? 6 : 15;
+            bool monitorOpen = _monitorForm != null && !_monitorForm.IsDisposed;
+            int pingEvery = (flyoutOpen || monitorOpen) ? 6 : 15;
             if ((DateTime.UtcNow - _lastPingUtc).TotalSeconds >= pingEvery)
             {
                 Task unusedPing = RunPingAsync();
@@ -4650,6 +4717,14 @@ namespace NetcrazeProfiles
                             if (w.IsDefaultGw) _failoverWatchedWanId = w.Id;
                         }
                     }
+                }
+                catch { }
+
+                try
+                {
+                    RouterSystemStats sysStats = await _client.GetSystemStatsAsync();
+                    if (sysStats != null && sysStats.Valid)
+                        _sysTracker.Add(sysStats, DateTime.UtcNow);
                 }
                 catch { }
 
@@ -4871,10 +4946,12 @@ namespace NetcrazeProfiles
                     if (!string.Equals(prevUrl ?? "", _cfg.RouterUrl ?? "", StringComparison.OrdinalIgnoreCase))
                     {
                         _speedTracker.Reset();
+                        _pingTracker.Reset();
+                        _sysTracker.Reset();
                         _lastWanState.Clear();
                         _wanStateInitialized = false;
                     }
-                    _timer.Interval = (_flyout != null && !_flyout.IsDisposed) ? 2000 : Math.Max(2, _cfg.PollIntervalSec) * 1000;
+                    UpdateTimerInterval();
                     _autoSwitched = false;
                     _lastAutoPolicy = "";
                     _scheduleSwitched = false;
@@ -4905,6 +4982,7 @@ namespace NetcrazeProfiles
             _timer.Dispose();
             CloseFluentMenu();
             if (_flyout != null && !_flyout.IsDisposed) _flyout.Close();
+            if (_monitorForm != null && !_monitorForm.IsDisposed) _monitorForm.Close();
             if (_logForm != null && !_logForm.IsDisposed) _logForm.Close();
             _tray.Visible = false;
             _tray.Dispose();

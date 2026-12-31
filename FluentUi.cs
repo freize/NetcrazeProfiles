@@ -43,6 +43,10 @@ namespace NetcrazeProfiles
         public const string Home = "\uE80F";
         public const string Star = "\uE735";
         public const string StarOutline = "\uE734";
+        public const string Chart = "\uE9D2";
+        public const string Expand = "\uE740";
+        public const string Cpu = "\uE950";
+        public const string Speed = "\uEC4A";
     }
 
     public static class FluentNative

@@ -98,8 +98,11 @@ namespace NetcrazeProfiles
 
     public class SpeedTracker
     {
+        public const string AllSeriesKey = "__ALL__";
         private const int MaxSamples = 24;
         private readonly Dictionary<string, CounterSample> _prev = new Dictionary<string, CounterSample>(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, WanSeries> _series = new Dictionary<string, WanSeries>(StringComparer.OrdinalIgnoreCase);
+        private readonly WanSeries _totalSeries = new WanSeries { Id = AllSeriesKey, DisplayName = "All", Connected = true };
 
         private class CounterSample
         {
@@ -123,11 +126,46 @@ namespace NetcrazeProfiles
         public void Reset()
         {
             _prev.Clear();
+            _series.Clear();
+            _totalSeries.History.Clear();
+            _totalSeries.RxRate = 0;
+            _totalSeries.TxRate = 0;
+            _totalSeries.PeakRx = 0;
+            _totalSeries.PeakTx = 0;
+            _totalSeries.SessionRxBytes = 0;
+            _totalSeries.SessionTxBytes = 0;
+            _totalSeries.HasSpeed = false;
             RxHistory.Clear();
             TxHistory.Clear();
             RxRate = 0;
             TxRate = 0;
             HasSpeed = false;
+        }
+
+        public WanSeries GetTotalSeries()
+        {
+            return _totalSeries;
+        }
+
+        public WanSeries GetSeries(string id)
+        {
+            if (string.IsNullOrEmpty(id) || string.Equals(id, AllSeriesKey, StringComparison.OrdinalIgnoreCase))
+                return _totalSeries;
+            WanSeries ws;
+            if (_series.TryGetValue(id, out ws)) return ws;
+            return null;
+        }
+
+        public List<WanSeries> GetAllWanSeries()
+        {
+            List<WanSeries> list = new List<WanSeries>(_series.Values);
+            list.Sort((a, b) =>
+            {
+                if (a.IsDefaultGw != b.IsDefaultGw) return a.IsDefaultGw ? -1 : 1;
+                if (a.Connected != b.Connected) return a.Connected ? -1 : 1;
+                return string.Compare(a.DisplayName ?? "", b.DisplayName ?? "", StringComparison.OrdinalIgnoreCase);
+            });
+            return list;
         }
 
         public void Update(List<WanInfo> wans, DateTime nowUtc)
@@ -138,6 +176,7 @@ namespace NetcrazeProfiles
             double defRx = 0, defTx = 0;
             bool hasDefault = false;
             double sumRx = 0, sumTx = 0;
+            long sumDeltaRx = 0, sumDeltaTx = 0;
 
             bool gotHint = false;
             double defHintRx = 0, defHintTx = 0;
@@ -147,13 +186,27 @@ namespace NetcrazeProfiles
             foreach (WanInfo w in wans)
             {
                 if (w == null || string.IsNullOrEmpty(w.Id)) continue;
+
+                WanSeries ws;
+                if (!_series.TryGetValue(w.Id, out ws))
+                {
+                    ws = new WanSeries { Id = w.Id, DisplayName = w.DisplayName };
+                    _series[w.Id] = ws;
+                }
+                ws.DisplayName = w.DisplayName;
+                ws.IsDefaultGw = w.IsDefaultGw;
+                ws.Connected = w.Connected;
+
                 if (!w.HasCounters && !w.HasSpeedHint) continue;
 
+                double hrx = 0, htx = 0;
+                bool wanHasHint = false;
                 if (w.HasSpeedHint && w.Connected)
                 {
                     // KeeneticOS rxspeed/txspeed are smoothed bits/sec; convert to bytes/sec for initial display
-                    double hrx = w.RxSpeedRaw / 8.0;
-                    double htx = w.TxSpeedRaw / 8.0;
+                    hrx = w.RxSpeedRaw / 8.0;
+                    htx = w.TxSpeedRaw / 8.0;
+                    wanHasHint = true;
                     sumHintRx += hrx;
                     sumHintTx += htx;
                     gotHint = true;
@@ -165,20 +218,35 @@ namespace NetcrazeProfiles
                     }
                 }
 
-                if (!w.HasCounters) continue;
+                if (!w.HasCounters)
+                {
+                    if (wanHasHint && !ws.HasSpeed)
+                        ws.AddSample(nowUtc, hrx, htx);
+                    continue;
+                }
 
+                bool wanGotSample = false;
                 CounterSample old;
                 if (_prev.TryGetValue(w.Id, out old))
                 {
                     double dt = (nowUtc - old.TimestampUtc).TotalSeconds;
                     if (dt >= 0.8 && w.RxBytes >= old.RxBytes && w.TxBytes >= old.TxBytes)
                     {
-                        double rx = (w.RxBytes - old.RxBytes) / dt;
-                        double tx = (w.TxBytes - old.TxBytes) / dt;
+                        long dRx = w.RxBytes - old.RxBytes;
+                        long dTx = w.TxBytes - old.TxBytes;
+                        double rx = dRx / dt;
+                        double tx = dTx / dt;
                         if (w.Connected)
                         {
+                            ws.SessionRxBytes += dRx;
+                            ws.SessionTxBytes += dTx;
+                            ws.AddSample(nowUtc, rx, tx);
+                            wanGotSample = true;
+
                             sumRx += rx;
                             sumTx += tx;
+                            sumDeltaRx += dRx;
+                            sumDeltaTx += dTx;
                             gotSample = true;
                             if (w.IsDefaultGw)
                             {
@@ -188,6 +256,11 @@ namespace NetcrazeProfiles
                             }
                         }
                     }
+                }
+
+                if (!wanGotSample && wanHasHint && !ws.HasSpeed)
+                {
+                    ws.AddSample(nowUtc, hrx, htx);
                 }
 
                 _prev[w.Id] = new CounterSample
@@ -200,6 +273,10 @@ namespace NetcrazeProfiles
 
             if (gotSample)
             {
+                _totalSeries.SessionRxBytes += sumDeltaRx;
+                _totalSeries.SessionTxBytes += sumDeltaTx;
+                _totalSeries.AddSample(nowUtc, sumRx, sumTx);
+
                 RxRate = hasDefault ? defRx : sumRx;
                 TxRate = hasDefault ? defTx : sumTx;
                 HasSpeed = true;
@@ -210,6 +287,8 @@ namespace NetcrazeProfiles
             }
             else if (gotHint && !HasSpeed)
             {
+                _totalSeries.AddSample(nowUtc, sumHintRx, sumHintTx);
+
                 RxRate = hasDefaultHint ? defHintRx : sumHintRx;
                 TxRate = hasDefaultHint ? defHintTx : sumHintTx;
                 HasSpeed = true;
@@ -218,6 +297,11 @@ namespace NetcrazeProfiles
                 while (RxHistory.Count > MaxSamples) RxHistory.RemoveAt(0);
                 while (TxHistory.Count > MaxSamples) TxHistory.RemoveAt(0);
             }
+        }
+
+        public static string FormatBytes(long bytes)
+        {
+            return TelemetryFormat.FormatBytes(bytes);
         }
 
         public static string FormatSpeed(double bytesPerSec)
