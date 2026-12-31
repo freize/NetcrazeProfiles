@@ -1,10 +1,12 @@
 name: Build & Release
 
 on:
-  push:
-    tags:
-      - "v*"
   workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v1.1.0). Leave empty to only upload build artifacts."
+        required: false
+        type: string
 
 permissions:
   contents: write
@@ -37,12 +39,22 @@ jobs:
             NetcrazeProfiles.exe.sha256
 
       - name: Publish GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: inputs.tag != '' || startsWith(github.ref, 'refs/tags/v')
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+          REF: ${{ github.ref }}
         run: |
-          $tag = "${{ github.ref_name }}"
+          $tag = if ($env:INPUT_TAG) { $env:INPUT_TAG.Trim() } elseif ($env:REF -like 'refs/tags/v*') { $env:REF_NAME } else { "" }
+          if (-not $tag) {
+            Write-Output "No release tag specified, skipping release publication."
+            exit 0
+          }
+          if ($tag -notmatch '^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$') {
+            throw "Invalid release tag format: $tag"
+          }
           gh release view $tag *> $null
           if ($LASTEXITCODE -eq 0) {
             gh release upload $tag NetcrazeProfiles.exe NetcrazeProfiles.exe.sha256 --clobber
