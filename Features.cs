@@ -147,7 +147,10 @@ namespace NetcrazeProfiles
         public bool IsDefaultGw { get; set; }
         public long RxBytes { get; set; }
         public long TxBytes { get; set; }
+        public long RxSpeedRaw { get; set; }
+        public long TxSpeedRaw { get; set; }
         public bool HasCounters { get; set; }
+        public bool HasSpeedHint { get; set; }
 
         public string DisplayName
         {

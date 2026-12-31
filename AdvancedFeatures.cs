@@ -139,9 +139,32 @@ namespace NetcrazeProfiles
             bool hasDefault = false;
             double sumRx = 0, sumTx = 0;
 
+            bool gotHint = false;
+            double defHintRx = 0, defHintTx = 0;
+            bool hasDefaultHint = false;
+            double sumHintRx = 0, sumHintTx = 0;
+
             foreach (WanInfo w in wans)
             {
                 if (w == null || string.IsNullOrEmpty(w.Id)) continue;
+                if (!w.HasCounters && !w.HasSpeedHint) continue;
+
+                if (w.HasSpeedHint && w.Connected)
+                {
+                    // KeeneticOS rxspeed/txspeed are smoothed bits/sec; convert to bytes/sec for initial display
+                    double hrx = w.RxSpeedRaw / 8.0;
+                    double htx = w.TxSpeedRaw / 8.0;
+                    sumHintRx += hrx;
+                    sumHintTx += htx;
+                    gotHint = true;
+                    if (w.IsDefaultGw)
+                    {
+                        defHintRx = hrx;
+                        defHintTx = htx;
+                        hasDefaultHint = true;
+                    }
+                }
+
                 if (!w.HasCounters) continue;
 
                 CounterSample old;
@@ -185,6 +208,16 @@ namespace NetcrazeProfiles
                 while (RxHistory.Count > MaxSamples) RxHistory.RemoveAt(0);
                 while (TxHistory.Count > MaxSamples) TxHistory.RemoveAt(0);
             }
+            else if (gotHint && !HasSpeed)
+            {
+                RxRate = hasDefaultHint ? defHintRx : sumHintRx;
+                TxRate = hasDefaultHint ? defHintTx : sumHintTx;
+                HasSpeed = true;
+                RxHistory.Add(RxRate);
+                TxHistory.Add(TxRate);
+                while (RxHistory.Count > MaxSamples) RxHistory.RemoveAt(0);
+                while (TxHistory.Count > MaxSamples) TxHistory.RemoveAt(0);
+            }
         }
 
         public static string FormatSpeed(double bytesPerSec)
@@ -207,11 +240,11 @@ namespace NetcrazeProfiles
     public class SparklineControl : Control
     {
         private readonly ThemePalette _p;
-        private readonly List<double> _rx;
-        private readonly List<double> _tx;
-        private readonly double _rxNow;
-        private readonly double _txNow;
-        private readonly bool _hasSpeed;
+        private List<double> _rx;
+        private List<double> _tx;
+        private double _rxNow;
+        private double _txNow;
+        private bool _hasSpeed;
 
         public SparklineControl(ThemePalette palette, List<double> rxHistory, List<double> txHistory, double rxNow, double txNow, bool hasSpeed)
         {
@@ -224,7 +257,17 @@ namespace NetcrazeProfiles
 
             SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
             BackColor = palette.Back;
-            Font = new Font("Segoe UI", 8.0f);
+            Font = ThemeHelper.MakeFont(8.0f, FontStyle.Regular);
+        }
+
+        public void UpdateData(List<double> rxHistory, List<double> txHistory, double rxNow, double txNow, bool hasSpeed)
+        {
+            _rx = rxHistory != null ? new List<double>(rxHistory) : new List<double>();
+            _tx = txHistory != null ? new List<double>(txHistory) : new List<double>();
+            _rxNow = rxNow;
+            _txNow = txNow;
+            _hasSpeed = hasSpeed;
+            Invalidate();
         }
 
         protected override void OnPaint(PaintEventArgs e)
@@ -249,7 +292,7 @@ namespace NetcrazeProfiles
             string rxText = _hasSpeed ? ("↓ " + SpeedTracker.FormatSpeed(_rxNow)) : ("↓ —");
             string txText = _hasSpeed ? ("↑ " + SpeedTracker.FormatSpeed(_txNow)) : ("↑ —");
 
-            using (Font bold = new Font("Segoe UI", 8.1f, FontStyle.Bold))
+            using (Font bold = ThemeHelper.MakeFont(8.1f, FontStyle.Bold))
             {
                 TextRenderer.DrawText(g, rxText, bold, new Rectangle(10, 5, (Width / 2) - 10, 16), rxCol, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
                 TextRenderer.DrawText(g, txText, bold, new Rectangle(Width / 2, 5, (Width / 2) - 10, 16), txCol, TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
@@ -648,7 +691,7 @@ namespace NetcrazeProfiles
             _checked = isChecked;
             SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
             Cursor = Cursors.Hand;
-            Font = new Font("Segoe UI", 7.8f, FontStyle.Bold);
+            Font = ThemeHelper.MakeFont(7.8f, FontStyle.Bold);
             Width = 28;
             Height = 26;
         }
@@ -708,74 +751,90 @@ namespace NetcrazeProfiles
 
             Text = L.T("Policy Schedule (Time & Days)", "Расписание политик (время и дни)");
             Icon = IconFactory.LoadAppIcon();
-            FormBorderStyle = FormBorderStyle.FixedDialog;
-            MaximizeBox = false;
-            MinimizeBox = false;
+            FormBorderStyle = FormBorderStyle.None;
             StartPosition = FormStartPosition.CenterParent;
             AutoScaleMode = AutoScaleMode.None;
-            Font = new Font("Segoe UI", 9f);
+            Font = ThemeHelper.MakeFont(9.0f, FontStyle.Regular);
             BackColor = _p.Back;
             ForeColor = _p.Text;
-            ClientSize = new Size(696, 396);
+            ClientSize = new Size(712, 444);
+            Padding = new Padding(1, 0, 1, 1);
+            KeyPreview = true;
+            KeyDown += (s, e) => { if (e.KeyCode == Keys.Escape) { DialogResult = DialogResult.Cancel; Close(); } };
+
+            Controls.Add(new FluentTitleBar(this, _p, Text, FluentGlyphs.Calendar));
 
             Label hint = new Label
             {
                 Text = L.T(
                     "First matching active rule wins. Overnight ranges (e.g. 23:00 – 07:00) are supported.",
                     "Срабатывает первое активное правило. Поддерживаются ночные интервалы (например, 23:00 – 07:00)."),
-                Left = 18,
-                Top = 14,
-                Width = 660,
+                Left = 20,
+                Top = 44,
+                Width = 672,
                 Height = 20,
                 ForeColor = _p.MutedText,
-                Font = new Font("Segoe UI", 8.5f)
+                BackColor = Color.Transparent,
+                Font = ThemeHelper.MakeFont(8.4f, FontStyle.Regular)
             };
             Controls.Add(hint);
 
-            Controls.Add(new Label { Text = L.T("Time (HH:mm)", "Время (ЧЧ:мм)"), Left = 64, Top = 42, Width = 136, Height = 18, ForeColor = _p.MutedText, Font = new Font("Segoe UI", 8.25f) });
-            Controls.Add(new Label { Text = L.T("Days of week", "Дни недели"), Left = 206, Top = 42, Width = 210, Height = 18, ForeColor = _p.MutedText, Font = new Font("Segoe UI", 8.25f) });
-            Controls.Add(new Label { Text = L.T("Target policy", "Политика"), Left = 432, Top = 42, Width = 186, Height = 18, ForeColor = _p.MutedText, Font = new Font("Segoe UI", 8.25f) });
+            FluentCard card = new FluentCard(_p)
+            {
+                Left = 18,
+                Top = 70,
+                Width = ClientSize.Width - 36,
+                Height = 300,
+                CornerRadius = 9
+            };
+            card.AddDivider(32);
+
+            Font hdrFont = ThemeHelper.MakeFont(8.0f, FontStyle.Bold);
+            card.Controls.Add(new Label { Text = L.T("Time (HH:mm)", "Время (ЧЧ:мм)"), Left = 60, Top = 8, Width = 136, Height = 18, ForeColor = _p.MutedText, BackColor = Color.Transparent, Font = hdrFont });
+            card.Controls.Add(new Label { Text = L.T("Days of week", "Дни недели"), Left = 202, Top = 8, Width = 210, Height = 18, ForeColor = _p.MutedText, BackColor = Color.Transparent, Font = hdrFont });
+            card.Controls.Add(new Label { Text = L.T("Target policy", "Политика"), Left = 428, Top = 8, Width = 186, Height = 18, ForeColor = _p.MutedText, BackColor = Color.Transparent, Font = hdrFont });
 
             _rowsPanel = new Panel
             {
-                Left = 14,
-                Top = 62,
-                Width = 668,
-                Height = 266,
+                Left = 6,
+                Top = 36,
+                Width = card.Width - 12,
+                Height = card.Height - 44,
                 AutoScroll = true,
-                BackColor = _p.Back
+                BackColor = _p.Surface
             };
-            Controls.Add(_rowsPanel);
+            card.Controls.Add(_rowsPanel);
+            Controls.Add(card);
 
-            Panel footer = new Panel { Dock = DockStyle.Bottom, Height = 54, BackColor = _p.Surface };
+            Panel footer = new Panel { Dock = DockStyle.Bottom, Height = 56, BackColor = _p.Surface };
             footer.Controls.Add(new Panel { Dock = DockStyle.Top, Height = 1, BackColor = _p.Separator });
 
             ModernButton btnAdd = new ModernButton(_p, false)
             {
                 Text = L.T("+ Add schedule", "+ Добавить"),
                 Left = 18,
-                Top = 11,
+                Top = 12,
                 Width = 128,
-                Height = 31
+                Height = 32
             };
             btnAdd.Click += (s, e) => AddRow(new ScheduleRule { StartTime = "23:00", EndTime = "07:00", DaysMask = 127, PolicyId = "", Enabled = true });
 
             ModernButton btnCancel = new ModernButton(_p, false)
             {
                 Text = L.Cancel,
-                Left = 582,
-                Top = 11,
+                Left = ClientSize.Width - 18 - 96,
+                Top = 12,
                 Width = 96,
-                Height = 31,
+                Height = 32,
                 DialogResult = DialogResult.Cancel
             };
             ModernButton btnSave = new ModernButton(_p, true)
             {
                 Text = L.Save,
-                Left = 474,
-                Top = 11,
-                Width = 98,
-                Height = 31
+                Left = btnCancel.Left - 10 - 104,
+                Top = 12,
+                Width = 104,
+                Height = 32
             };
             btnSave.Click += OnSave;
 
@@ -802,7 +861,14 @@ namespace NetcrazeProfiles
         protected override void OnHandleCreated(EventArgs e)
         {
             base.OnHandleCreated(e);
-            ThemeHelper.ApplyWindowChrome(Handle, _p.IsDark, false);
+            ThemeHelper.ApplyWindowChrome(Handle, _p.IsDark, true);
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            base.OnPaint(e);
+            using (Pen bp = new Pen(_p.Border, 1f))
+                e.Graphics.DrawRectangle(bp, 0, 0, Width - 1, Height - 1);
         }
 
         private void AddRow(ScheduleRule rule)
@@ -812,12 +878,12 @@ namespace NetcrazeProfiles
                 : new string[] { "M", "T", "W", "T", "F", "S", "S" };
 
             ScheduleRow row = new ScheduleRow();
-            row.Toggle = new ModernToggleSwitch(_p) { Checked = rule.Enabled, Width = 40, Height = 28 };
+            row.Toggle = new ModernToggleSwitch(_p) { Checked = rule.Enabled, Width = 42, Height = 28 };
 
             row.TxtStart = new TextBox { BorderStyle = BorderStyle.None, Text = rule.StartTime ?? "09:00", TextAlign = HorizontalAlignment.Center, MaxLength = 5 };
             ModernFieldHost hostStart = new ModernFieldHost(_p, row.TxtStart, 0, 0, 56, 29, new Padding(4, 6, 4, 5));
 
-            Label dash = new Label { Text = "–", Width = 14, Height = 29, TextAlign = ContentAlignment.MiddleCenter, ForeColor = _p.MutedText };
+            Label dash = new Label { Text = "–", Width = 14, Height = 29, TextAlign = ContentAlignment.MiddleCenter, ForeColor = _p.MutedText, BackColor = Color.Transparent };
 
             row.TxtEnd = new TextBox { BorderStyle = BorderStyle.None, Text = rule.EndTime ?? "18:00", TextAlign = HorizontalAlignment.Center, MaxLength = 5 };
             ModernFieldHost hostEnd = new ModernFieldHost(_p, row.TxtEnd, 0, 0, 56, 29, new Padding(4, 6, 4, 5));
@@ -841,7 +907,14 @@ namespace NetcrazeProfiles
             }
             row.CmbPolicy.SelectedIndex = selIdx;
 
-            row.BtnRemove = new ModernButton(_p, false) { Text = "×", Width = 30, Height = 29, Font = new Font("Segoe UI", 11f, FontStyle.Bold) };
+            row.BtnRemove = new ModernButton(_p, false)
+            {
+                Text = ThemeHelper.HasIconFont ? "" : "×",
+                IconGlyph = ThemeHelper.HasIconFont ? FluentGlyphs.Close : "",
+                Width = 30,
+                Height = 29,
+                Font = ThemeHelper.MakeFont(9.0f, FontStyle.Regular)
+            };
             row.BtnRemove.Click += (s, e) => RemoveRow(row);
 
             List<Control> all = new List<Control>();
@@ -872,15 +945,15 @@ namespace NetcrazeProfiles
 
         private void RelayoutRows()
         {
-            int y = 4 - _rowsPanel.VerticalScroll.Value;
+            int y = 6 - _rowsPanel.VerticalScroll.Value;
             foreach (ScheduleRow r in _rows)
             {
-                r.Toggle.Left = 4; r.Toggle.Top = y + 1;
-                r.All[1].Left = 50; r.All[1].Top = y;
-                r.All[2].Left = 108; r.All[2].Top = y;
-                r.All[3].Left = 124; r.All[3].Top = y;
+                r.Toggle.Left = 6; r.Toggle.Top = y + 1;
+                r.All[1].Left = 54; r.All[1].Top = y;
+                r.All[2].Left = 112; r.All[2].Top = y;
+                r.All[3].Left = 128; r.All[3].Top = y;
 
-                int dx = 192;
+                int dx = 196;
                 for (int i = 0; i < 7; i++)
                 {
                     r.Days[i].Left = dx;
@@ -888,8 +961,8 @@ namespace NetcrazeProfiles
                     dx += 31;
                 }
 
-                r.CmbPolicy.Left = 418; r.CmbPolicy.Top = y;
-                r.BtnRemove.Left = 612; r.BtnRemove.Top = y;
+                r.CmbPolicy.Left = 422; r.CmbPolicy.Top = y;
+                r.BtnRemove.Left = 616; r.BtnRemove.Top = y;
                 y += 38;
             }
         }
