@@ -1,0 +1,6 @@
+*.exe
+*.pdb
+*.lnk
+*.log
+*.bak
+config.json
