@@ -274,28 +274,20 @@ namespace NetcrazeProfiles
             Controls.Add(lblSub);
             y += 46;
 
-            // WAN / IP bar
-            WanInfo primaryWan = null;
-            foreach (WanInfo w in _wans)
+            // All WAN / ISP providers card
+            if (_wans.Count > 0)
             {
-                if (w.IsDefaultGw && w.Connected) { primaryWan = w; break; }
-            }
-            if (primaryWan == null)
-            {
-                foreach (WanInfo w in _wans)
-                {
-                    if (w.Connected && !string.IsNullOrWhiteSpace(w.Ip)) { primaryWan = w; break; }
-                }
-            }
+                const int wanRowH = 26;
+                const int wanPadY = 4;
+                int cardH = _wans.Count * wanRowH + wanPadY * 2;
+                List<WanInfo> wanList = _wans;
 
-            if (primaryWan != null)
-            {
                 Panel wanCard = new Panel
                 {
                     Left = pad,
                     Top = y,
                     Width = innerW,
-                    Height = 32,
+                    Height = cardH,
                     BackColor = _p.Surface
                 };
                 wanCard.Paint += (s, e) =>
@@ -306,51 +298,96 @@ namespace NetcrazeProfiles
                     {
                         e.Graphics.DrawPath(pen, wp);
                     }
-                    using (Brush dot = new SolidBrush(Color.FromArgb(16, 185, 129)))
+                    for (int i = 0; i < wanList.Count; i++)
                     {
-                        e.Graphics.FillEllipse(dot, 10, 12, 8, 8);
+                        WanInfo wi = wanList[i];
+                        int ry = wanPadY + i * wanRowH;
+                        if (i > 0)
+                        {
+                            using (Pen sp = new Pen(_p.Separator, 1f))
+                                e.Graphics.DrawLine(sp, 10, ry, wanCard.Width - 10, ry);
+                        }
+                        Color dotColor;
+                        if (wi.Connected && wi.IsDefaultGw) dotColor = Color.FromArgb(16, 185, 129);
+                        else if (wi.Connected) dotColor = Color.FromArgb(59, 130, 246);
+                        else if (wi.Link) dotColor = Color.FromArgb(245, 158, 11);
+                        else dotColor = Color.FromArgb(239, 68, 68);
+                        using (Brush dot = new SolidBrush(dotColor))
+                            e.Graphics.FillEllipse(dot, 10, ry + (wanRowH - 8) / 2, 8, 8);
                     }
                 };
-                string wanText = primaryWan.DisplayName + (string.IsNullOrWhiteSpace(primaryWan.Ip) ? "" : "  •  " + primaryWan.Ip);
-                Label lblWan = new Label
-                {
-                    Text = wanText,
-                    Left = 24,
-                    Top = 7,
-                    Width = innerW - 96,
-                    Height = 18,
-                    Font = new Font("Segoe UI", 8.5f),
-                    ForeColor = _p.Text,
-                    BackColor = Color.Transparent
-                };
-                wanCard.Controls.Add(lblWan);
 
-                if (!string.IsNullOrWhiteSpace(primaryWan.Ip))
+                for (int i = 0; i < _wans.Count; i++)
                 {
-                    string ipToCopy = primaryWan.Ip;
-                    ModernButton btnCopy = new ModernButton(_p, false)
+                    WanInfo w = _wans[i];
+                    int ry = wanPadY + i * wanRowH;
+                    string tag = w.IsDefaultGw ? " ★" : "";
+                    string stateText;
+                    if (w.Connected)
+                        stateText = string.IsNullOrWhiteSpace(w.Ip) ? L.T("online", "онлайн") : w.Ip;
+                    else if (w.Link)
+                        stateText = L.T("no IP", "нет IP");
+                    else
+                        stateText = L.T("offline", "нет связи");
+
+                    bool hasCopy = w.Connected && !string.IsNullOrWhiteSpace(w.Ip);
+                    int textRightPad = hasCopy ? 64 : 10;
+
+                    Label lblName = new Label
                     {
-                        Text = L.T("Copy", "Копир."),
-                        Left = innerW - 64,
-                        Top = 4,
-                        Width = 58,
-                        Height = 24,
-                        Font = new Font("Segoe UI", 8f)
+                        Text = w.DisplayName + tag,
+                        Left = 24,
+                        Top = ry + 4,
+                        Width = innerW - 24 - textRightPad - 96,
+                        Height = 18,
+                        Font = new Font("Segoe UI", 8.3f, w.IsDefaultGw ? FontStyle.Bold : FontStyle.Regular),
+                        ForeColor = w.Connected ? _p.Text : _p.MutedText,
+                        BackColor = Color.Transparent,
+                        AutoEllipsis = true
                     };
-                    btnCopy.Click += (s, e) =>
+                    wanCard.Controls.Add(lblName);
+
+                    Label lblIp = new Label
                     {
-                        try
+                        Text = stateText,
+                        Left = innerW - textRightPad - 96,
+                        Top = ry + 4,
+                        Width = 92,
+                        Height = 18,
+                        Font = new Font("Segoe UI", 8.2f),
+                        ForeColor = w.Connected ? _p.MutedText : Color.FromArgb(239, 68, 68),
+                        BackColor = Color.Transparent,
+                        TextAlign = ContentAlignment.TopRight
+                    };
+                    wanCard.Controls.Add(lblIp);
+
+                    if (hasCopy)
+                    {
+                        string ipToCopy = w.Ip;
+                        ModernButton btnCopy = new ModernButton(_p, false)
                         {
-                            Clipboard.SetText(ipToCopy);
-                            btnCopy.Text = L.T("OK!", "ОК!");
-                            EventLog.Add(LogLevel.Info, L.T("Copied IP: ", "Скопирован IP: ") + ipToCopy);
-                        }
-                        catch { }
-                    };
-                    wanCard.Controls.Add(btnCopy);
+                            Text = L.T("Copy", "Коп."),
+                            Left = innerW - 58,
+                            Top = ry + 2,
+                            Width = 52,
+                            Height = 22,
+                            Font = new Font("Segoe UI", 7.8f)
+                        };
+                        btnCopy.Click += (s, e) =>
+                        {
+                            try
+                            {
+                                Clipboard.SetText(ipToCopy);
+                                btnCopy.Text = L.T("OK!", "ОК!");
+                                EventLog.Add(LogLevel.Info, L.T("Copied IP: ", "Скопирован IP: ") + ipToCopy);
+                            }
+                            catch { }
+                        };
+                        wanCard.Controls.Add(btnCopy);
+                    }
                 }
                 Controls.Add(wanCard);
-                y += 42;
+                y += cardH + 10;
             }
 
             // Policy tiles grid (2 columns)

@@ -1844,7 +1844,8 @@ namespace NetcrazeProfiles
                     type.IndexOf("Vpn", StringComparison.OrdinalIgnoreCase) >= 0;
 
                 if (!isGlobal && !isDefaultGw && !isWanType) continue;
-                if (string.IsNullOrEmpty(ip) && !connected && !isDefaultGw) continue;
+                bool hasProviderIdentity = isGlobal || isDefaultGw || !string.IsNullOrWhiteSpace(desc);
+                if (string.IsNullOrEmpty(ip) && !connected && !hasProviderIdentity) continue;
 
                 list.Add(new WanInfo
                 {
@@ -2661,6 +2662,7 @@ namespace NetcrazeProfiles
         private List<HostInfo> _cachedHosts = new List<HostInfo>();
         private List<WanInfo> _cachedWans = new List<WanInfo>();
         private List<ToolStripMenuItem> _pinnedMenuItems = new List<ToolStripMenuItem>();
+        private List<ToolStripMenuItem> _wanMenuItems = new List<ToolStripMenuItem>();
         private string _currentPolicy = "";
         private string _lastWanIp = "";
         private bool _statusOk = false;
@@ -3028,28 +3030,78 @@ namespace NetcrazeProfiles
 
         private void UpdateWanMenuLine()
         {
-            WanInfo primary = null;
-            foreach (WanInfo w in _cachedWans)
+            foreach (ToolStripMenuItem old in _wanMenuItems)
             {
-                if (w.IsDefaultGw && w.Connected) { primary = w; break; }
+                _menu.Items.Remove(old);
+                old.Dispose();
             }
-            if (primary == null)
+            _wanMenuItems.Clear();
+            _miWanInfo.Visible = false;
+
+            if (_cachedWans.Count == 0) return;
+
+            int insertIdx = _menu.Items.IndexOf(_miWanInfo) + 1;
+
+            if (_cachedWans.Count <= 3)
             {
                 foreach (WanInfo w in _cachedWans)
                 {
-                    if (w.Connected && !string.IsNullOrWhiteSpace(w.Ip)) { primary = w; break; }
+                    ToolStripMenuItem mi = CreateWanMenuItem(w);
+                    _menu.Items.Insert(insertIdx++, mi);
+                    _wanMenuItems.Add(mi);
                 }
-            }
-            if (primary != null)
-            {
-                string ipPart = string.IsNullOrWhiteSpace(primary.Ip) ? "" : " • " + primary.Ip;
-                _miWanInfo.Text = "WAN: " + primary.DisplayName + ipPart;
-                _miWanInfo.Visible = true;
             }
             else
             {
-                _miWanInfo.Visible = false;
+                int online = 0;
+                foreach (WanInfo w in _cachedWans) { if (w.Connected) online++; }
+                ToolStripMenuItem group = new ToolStripMenuItem(
+                    L.T("Providers (" + online + "/" + _cachedWans.Count + " online)",
+                        "Провайдеры (" + online + "/" + _cachedWans.Count + " онлайн)"));
+                group.DropDownOpening += (s, e) => ApplySubmenuTheme(group);
+                foreach (WanInfo w in _cachedWans)
+                {
+                    group.DropDownItems.Add(CreateWanMenuItem(w));
+                }
+                _menu.Items.Insert(insertIdx++, group);
+                _wanMenuItems.Add(group);
             }
+        }
+
+        private ToolStripMenuItem CreateWanMenuItem(WanInfo wan)
+        {
+            WanInfo w = wan;
+            string dot = w.Connected ? "● " : "○ ";
+            string tag = w.IsDefaultGw ? " ★" : "";
+            string state;
+            if (w.Connected)
+                state = string.IsNullOrWhiteSpace(w.Ip) ? L.T("online", "онлайн") : w.Ip;
+            else if (w.Link)
+                state = L.T("no IP", "нет IP");
+            else
+                state = L.T("offline", "нет связи");
+
+            bool canCopy = w.Connected && !string.IsNullOrWhiteSpace(w.Ip);
+            ToolStripMenuItem mi = new ToolStripMenuItem(dot + w.DisplayName + tag + " — " + state)
+            {
+                Font = new Font("Segoe UI", 8.5f, w.IsDefaultGw ? FontStyle.Bold : FontStyle.Regular),
+                Enabled = canCopy
+            };
+            if (canCopy)
+            {
+                string ip = w.Ip;
+                mi.Click += (s, e) =>
+                {
+                    try
+                    {
+                        Clipboard.SetText(ip);
+                        EventLog.Add(LogLevel.Info, L.T("Copied IP (" + w.DisplayName + "): ", "Скопирован IP (" + w.DisplayName + "): ") + ip);
+                        ShowTip("Netcraze Profiles", w.DisplayName + " • " + ip, ToolTipIcon.Info);
+                    }
+                    catch { }
+                };
+            }
+            return mi;
         }
 
         private void OpenRouterWebUi()
