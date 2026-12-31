@@ -59,6 +59,147 @@ namespace NetcrazeProfiles
         [DllImport("user32.dll")]
         public static extern bool SetForegroundWindow(IntPtr hWnd);
 
+        [DllImport("user32.dll")]
+        private static extern bool SetProcessDpiAwarenessContext(IntPtr value);
+
+        [DllImport("user32.dll")]
+        private static extern uint GetDpiForSystem();
+
+        [DllImport("user32.dll")]
+        private static extern uint GetDpiForWindow(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        private static extern bool SetProcessDPIAware();
+
+        public static void TryEnablePerMonitorDpiV2()
+        {
+            try
+            {
+                // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = -4
+                if (SetProcessDpiAwarenessContext(new IntPtr(-4))) return;
+            }
+            catch { }
+            try
+            {
+                // Fallback for older Windows 10 builds
+                if (SetProcessDpiAwarenessContext(new IntPtr(-3))) return;
+            }
+            catch { }
+            try
+            {
+                SetProcessDPIAware();
+            }
+            catch { }
+        }
+
+        public static float GetDpiScale(IntPtr hwnd)
+        {
+            try
+            {
+                uint dpi = 0;
+                if (hwnd != IntPtr.Zero)
+                {
+                    try { dpi = GetDpiForWindow(hwnd); } catch { }
+                }
+                if (dpi == 0)
+                {
+                    try { dpi = GetDpiForSystem(); } catch { }
+                }
+                if (dpi >= 96) return (float)dpi / 96.0f;
+            }
+            catch { }
+            try
+            {
+                using (Graphics g = Graphics.FromHwnd(IntPtr.Zero))
+                {
+                    if (g.DpiX >= 96f) return g.DpiX / 96.0f;
+                }
+            }
+            catch { }
+            return 1.0f;
+        }
+
+        public static Color GetWin11AccentFill(bool isDark)
+        {
+            try
+            {
+                using (Microsoft.Win32.RegistryKey rk = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Explorer\Accent"))
+                {
+                    if (rk != null)
+                    {
+                        byte[] raw = rk.GetValue("AccentPalette") as byte[];
+                        if (raw != null && raw.Length >= 20)
+                        {
+                            // Slot 1 (offset 4) = Fluent AccentLight2 (used on dark Win11 Quick Settings toggles)
+                            // Slot 3 (offset 12) = Fluent Accent base (used on light Win11 Quick Settings toggles)
+                            int off = isDark ? 4 : 12;
+                            Color c = Color.FromArgb(255, raw[off], raw[off + 1], raw[off + 2]);
+                            double lum = (0.299 * c.R + 0.587 * c.G + 0.114 * c.B) / 255.0;
+                            if (isDark && lum < 0.50) c = ThemeHelper.Blend(c, Color.White, 0.35);
+                            return c;
+                        }
+                    }
+                }
+            }
+            catch { }
+            return isDark ? Color.FromArgb(255, 96, 205, 255) : Color.FromArgb(255, 0, 103, 192);
+        }
+
+        public static void ScaleFormForDpi(Form form)
+        {
+            if (form == null || form.IsDisposed) return;
+            float s = GetDpiScale(form.IsHandleCreated ? form.Handle : IntPtr.Zero);
+            if (s <= 1.02f) return;
+            form.SuspendLayout();
+            try
+            {
+                Size newClient = new Size((int)Math.Round(form.ClientSize.Width * s), (int)Math.Round(form.ClientSize.Height * s));
+                ScaleChildren(form, s);
+                form.ClientSize = newClient;
+            }
+            finally
+            {
+                form.ResumeLayout(true);
+            }
+        }
+
+        private static void ScaleChildren(Control parent, float s)
+        {
+            foreach (Control c in parent.Controls)
+            {
+                DockStyle dock = c.Dock;
+                if (dock == DockStyle.None)
+                {
+                    c.SetBounds(
+                        (int)Math.Round(c.Left * s),
+                        (int)Math.Round(c.Top * s),
+                        (int)Math.Round(c.Width * s),
+                        (int)Math.Round(c.Height * s));
+                }
+                else if (dock == DockStyle.Top || dock == DockStyle.Bottom)
+                {
+                    c.Height = (int)Math.Round(c.Height * s);
+                }
+                else if (dock == DockStyle.Left || dock == DockStyle.Right)
+                {
+                    c.Width = (int)Math.Round(c.Width * s);
+                }
+                Padding p = c.Padding;
+                if (p.All != 0 || p.Left != 0 || p.Top != 0 || p.Right != 0 || p.Bottom != 0)
+                {
+                    c.Padding = new Padding(
+                        (int)Math.Round(p.Left * s),
+                        (int)Math.Round(p.Top * s),
+                        (int)Math.Round(p.Right * s),
+                        (int)Math.Round(p.Bottom * s));
+                }
+                if (c.HasChildren)
+                {
+                    ScaleChildren(c, s);
+                }
+            }
+        }
+
         [StructLayout(LayoutKind.Sequential)]
         public struct MARGINS
         {
@@ -131,7 +272,7 @@ namespace NetcrazeProfiles
                 DwmSetWindowAttribute(hwnd, 33, ref round, 4);
 
                 int borderCol = isDark
-                    ? (76 | (76 << 8) | (76 << 16))
+                    ? (84 | (84 << 8) | (88 << 16))
                     : (204 | (204 << 8) | (204 << 16));
                 DwmSetWindowAttribute(hwnd, 34, ref borderCol, 4); // DWMWA_BORDER_COLOR
 
@@ -437,16 +578,20 @@ namespace NetcrazeProfiles
         private bool _closingTree;
         private bool _suppressDeactivate;
 
-        private const int PadX = 6;
-        private const int PadY = 6;
-        private const int RowH = 32;
-        private const int HeaderH = 24;
-        private const int SepH = 9;
-        private const int MaxMenuH = 540;
+        private float _s = 1.0f;
+        private int S(float v) { return (int)Math.Round(v * _s); }
+
+        private const int BasePadX = 6;
+        private const int BasePadY = 6;
+        private const int BaseRowH = 32;
+        private const int BaseHeaderH = 24;
+        private const int BaseSepH = 9;
+        private const int BaseMaxMenuH = 540;
 
         public FluentMenuForm(ThemePalette palette, List<FluentMenuItemData> items, FluentMenuForm parentMenu, Action closeRoot)
         {
             _p = palette;
+            _s = FluentNative.GetDpiScale(IntPtr.Zero);
             _items = items ?? new List<FluentMenuItemData>();
             _parentMenu = parentMenu;
             _closeRoot = closeRoot;
@@ -510,6 +655,12 @@ namespace NetcrazeProfiles
         protected override void OnHandleCreated(EventArgs e)
         {
             base.OnHandleCreated(e);
+            float winScale = FluentNative.GetDpiScale(Handle);
+            if (Math.Abs(winScale - _s) > 0.02f)
+            {
+                _s = winScale;
+                ComputeLayout();
+            }
             ThemeHelper.ApplyWindowChrome(Handle, _p.IsDark, true);
         }
 
@@ -525,7 +676,14 @@ namespace NetcrazeProfiles
 
         private void ComputeLayout()
         {
-            int maxW = _parentMenu == null ? 268 : 220;
+            int padX = S(BasePadX);
+            int padY = S(BasePadY);
+            int rowH = S(BaseRowH);
+            int headerH = S(BaseHeaderH);
+            int sepH = S(BaseSepH);
+            int maxMenuH = S(BaseMaxMenuH);
+
+            int maxW = S(_parentMenu == null ? 268 : 220);
             bool anySub = false;
             bool anyIcon = false;
             bool anyCheck = false;
@@ -543,28 +701,28 @@ namespace NetcrazeProfiles
                     Font f = it.Bold ? fBold : fReg;
                     int w = TextRenderer.MeasureText(it.Text ?? "", f).Width;
                     if (!string.IsNullOrEmpty(it.SubText))
-                        w += 14 + TextRenderer.MeasureText(it.SubText, fSub).Width;
+                        w += S(14) + TextRenderer.MeasureText(it.SubText, fSub).Width;
                     if (!string.IsNullOrEmpty(it.BadgeText))
-                        w += 18 + TextRenderer.MeasureText(it.BadgeText, fSub).Width;
+                        w += S(18) + TextRenderer.MeasureText(it.BadgeText, fSub).Width;
                     if (w > maxW) maxW = w;
                 }
             }
 
-            int extraLeft = (anyIcon || anyCheck) ? 32 : 12;
-            int extraRight = anySub ? 28 : 16;
-            int totalW = Math.Min(440, Math.Max(210, maxW + extraLeft + extraRight + PadX * 2));
+            int extraLeft = S((anyIcon || anyCheck) ? 32 : 12);
+            int extraRight = S(anySub ? 28 : 16);
+            int totalW = Math.Min(S(460), Math.Max(S(210), maxW + extraLeft + extraRight + padX * 2));
 
             _itemRects.Clear();
-            int y = PadY;
+            int y = padY;
             foreach (FluentMenuItemData it in _items)
             {
-                int h = it.IsSeparator ? SepH : (it.IsHeader ? HeaderH : RowH);
-                _itemRects.Add(new Rectangle(PadX, y, totalW - PadX * 2, h));
+                int h = it.IsSeparator ? sepH : (it.IsHeader ? headerH : rowH);
+                _itemRects.Add(new Rectangle(padX, y, totalW - padX * 2, h));
                 y += h;
             }
-            int totalH = y + PadY;
-            if (totalH > MaxMenuH) totalH = MaxMenuH;
-            AutoScroll = (y + PadY) > MaxMenuH;
+            int totalH = y + padY;
+            if (totalH > maxMenuH) totalH = maxMenuH;
+            AutoScroll = (y + padY) > maxMenuH;
             ClientSize = new Size(totalW, totalH);
         }
 
@@ -592,7 +750,7 @@ namespace NetcrazeProfiles
             int x = anchorScreenRect.Right + 2;
             if (x + Width > wa.Right - 6) x = anchorScreenRect.Left - Width - 2;
             if (x < wa.Left + 6) x = wa.Left + 6;
-            int y = anchorScreenRect.Top - PadY;
+            int y = anchorScreenRect.Top - S(BasePadY);
             if (y + Height > wa.Bottom - 6) y = wa.Bottom - Height - 6;
             if (y < wa.Top + 6) y = wa.Top + 6;
             Location = new Point(x, y);
@@ -768,13 +926,13 @@ namespace NetcrazeProfiles
                     {
                         int sy = r.Top + r.Height / 2;
                         using (Pen sp = new Pen(_p.Separator, 1f))
-                            g.DrawLine(sp, r.Left + 8, sy, r.Right - 8, sy);
+                            g.DrawLine(sp, r.Left + S(8), sy, r.Right - S(8), sy);
                         continue;
                     }
 
                     if (it.IsHeader)
                     {
-                        Rectangle hr = new Rectangle(r.Left + 10, r.Top + 2, r.Width - 20, r.Height - 2);
+                        Rectangle hr = new Rectangle(r.Left + S(10), r.Top + S(2), r.Width - S(20), r.Height - S(2));
                         TextRenderer.DrawText(g, it.Text, fHeader, hr, _p.MutedText, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
                         continue;
                     }
@@ -782,80 +940,80 @@ namespace NetcrazeProfiles
                     bool isHovered = (i == _hoverIndex || i == _openSubIndex) && it.Enabled;
                     if (isHovered)
                     {
-                        using (GraphicsPath hp = ThemeHelper.CreateRoundedRect(r, 6))
+                        using (GraphicsPath hp = ThemeHelper.CreateRoundedRect(r, S(6)))
                         using (Brush hb = new SolidBrush(_p.HoverBack))
                             g.FillPath(hb, hp);
                     }
 
-                    int textX = r.Left + 10;
+                    int textX = r.Left + S(10);
                     if (it.Checked && string.IsNullOrEmpty(it.Glyph) && !it.HasDot)
                     {
-                        // Fluent left accent pill + checkmark
-                        Rectangle pill = new Rectangle(r.Left + 2, r.Top + 8, 3, r.Height - 16);
+                        Rectangle pill = new Rectangle(r.Left + S(2), r.Top + S(8), Math.Max(2, S(3)), r.Height - S(16));
                         using (GraphicsPath pp = ThemeHelper.CreateRoundedRect(pill, 1))
                         using (Brush pb = new SolidBrush(_p.Accent))
                             g.FillPath(pb, pp);
 
                         if (ThemeHelper.HasIconFont)
                         {
-                            TextRenderer.DrawText(g, FluentGlyphs.Check, fIcon, new Rectangle(r.Left + 8, r.Top, 22, r.Height), _p.Accent, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+                            TextRenderer.DrawText(g, FluentGlyphs.Check, fIcon, new Rectangle(r.Left + S(8), r.Top, S(22), r.Height), _p.Accent, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
                         }
-                        textX = r.Left + 34;
+                        textX = r.Left + S(34);
                     }
                     else if (it.HasDot)
                     {
+                        int ds = S(8);
                         using (Brush db = new SolidBrush(it.DotColor))
-                            g.FillEllipse(db, r.Left + 14, r.Top + (r.Height - 8) / 2, 8, 8);
-                        textX = r.Left + 32;
+                            g.FillEllipse(db, r.Left + S(14), r.Top + (r.Height - ds) / 2, ds, ds);
+                        textX = r.Left + S(32);
                     }
                     else if (!string.IsNullOrEmpty(it.Glyph) && ThemeHelper.HasIconFont)
                     {
                         Color gc = !it.Enabled ? _p.MutedText : (it.HasGlyphColor ? it.GlyphColor : (it.Checked ? _p.Accent : _p.Text));
-                        TextRenderer.DrawText(g, it.Glyph, fIcon, new Rectangle(r.Left + 8, r.Top, 22, r.Height), gc, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+                        TextRenderer.DrawText(g, it.Glyph, fIcon, new Rectangle(r.Left + S(8), r.Top, S(22), r.Height), gc, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
                         if (it.Checked)
                         {
-                            Rectangle pill = new Rectangle(r.Left + 2, r.Top + 8, 3, r.Height - 16);
+                            Rectangle pill = new Rectangle(r.Left + S(2), r.Top + S(8), Math.Max(2, S(3)), r.Height - S(16));
                             using (GraphicsPath pp = ThemeHelper.CreateRoundedRect(pill, 1))
                             using (Brush pb = new SolidBrush(_p.Accent))
                                 g.FillPath(pb, pp);
                         }
-                        textX = r.Left + 34;
+                        textX = r.Left + S(34);
                     }
                     else
                     {
-                        textX = r.Left + 12;
+                        textX = r.Left + S(12);
                     }
 
-                    int rightEdge = r.Right - 10;
+                    int rightEdge = r.Right - S(10);
                     if (it.SubMenuProvider != null)
                     {
-                        Rectangle ar = new Rectangle(r.Right - 22, r.Top, 16, r.Height);
+                        Rectangle ar = new Rectangle(r.Right - S(22), r.Top, S(16), r.Height);
                         if (ThemeHelper.HasIconFont)
                         {
                             using (Font fCh = ThemeHelper.MakeIconFont(7.8f))
                                 TextRenderer.DrawText(g, FluentGlyphs.ChevronRight, fCh, ar, _p.MutedText, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
                         }
-                        rightEdge = r.Right - 26;
+                        rightEdge = r.Right - S(26);
                     }
 
                     if (!string.IsNullOrEmpty(it.BadgeText))
                     {
-                        int bw = TextRenderer.MeasureText(it.BadgeText, fSub).Width + 14;
-                        Rectangle br = new Rectangle(rightEdge - bw, r.Top + 6, bw, r.Height - 12);
+                        int bw = TextRenderer.MeasureText(it.BadgeText, fSub).Width + S(14);
+                        Rectangle br = new Rectangle(rightEdge - bw, r.Top + S(6), bw, r.Height - S(12));
                         Color bc = it.BadgeColor;
-                        using (GraphicsPath bp = ThemeHelper.CreateRoundedRect(br, 8))
+                        using (GraphicsPath bp = ThemeHelper.CreateRoundedRect(br, S(8)))
                         using (Brush bbg = new SolidBrush(ThemeHelper.Blend(_p.Surface, bc, 0.22)))
                             g.FillPath(bbg, bp);
                         TextRenderer.DrawText(g, it.BadgeText, fSub, br, bc, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
-                        rightEdge = br.Left - 8;
+                        rightEdge = br.Left - S(8);
                     }
 
                     if (!string.IsNullOrEmpty(it.SubText))
                     {
-                        int sw = TextRenderer.MeasureText(it.SubText, fSub).Width + 6;
-                        Rectangle sr = new Rectangle(Math.Max(textX + 20, rightEdge - sw), r.Top, sw, r.Height);
+                        int sw = TextRenderer.MeasureText(it.SubText, fSub).Width + S(6);
+                        Rectangle sr = new Rectangle(Math.Max(textX + S(20), rightEdge - sw), r.Top, sw, r.Height);
                         TextRenderer.DrawText(g, it.SubText, fSub, sr, it.Enabled ? _p.MutedText : _p.Separator, TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
-                        rightEdge = sr.Left - 8;
+                        rightEdge = sr.Left - S(8);
                     }
 
                     Rectangle tr = new Rectangle(textX, r.Top, Math.Max(10, rightEdge - textX), r.Height);

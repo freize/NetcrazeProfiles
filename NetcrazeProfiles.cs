@@ -2450,6 +2450,7 @@ namespace NetcrazeProfiles
         protected override void OnHandleCreated(EventArgs e)
         {
             base.OnHandleCreated(e);
+            FluentNative.ScaleFormForDpi(this);
             ThemeHelper.ApplyWindowChrome(Handle, _palette.IsDark, true);
         }
 
@@ -4850,6 +4851,7 @@ namespace NetcrazeProfiles
         [STAThread]
         private static void Main()
         {
+            FluentNative.TryEnablePerMonitorDpiV2();
             bool createdNew;
             using (Mutex mutex = new Mutex(true, @"Local\NetcrazeProfiles_SingleInstance", out createdNew))
             {

@@ -861,6 +861,7 @@ namespace NetcrazeProfiles
         protected override void OnHandleCreated(EventArgs e)
         {
             base.OnHandleCreated(e);
+            FluentNative.ScaleFormForDpi(this);
             ThemeHelper.ApplyWindowChrome(Handle, _p.IsDark, true);
         }
 

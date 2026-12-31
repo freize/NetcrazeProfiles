@@ -177,26 +177,35 @@ namespace NetcrazeProfiles
         private readonly List<HitRegion> _hits = new List<HitRegion>();
         private readonly List<PolicyInfo> _tilePolicies = new List<PolicyInfo>();
         private bool _acrylicActive;
+        private float _s = 1.0f;
+        private Color _accentFill;
+        private Color _accentFg;
         private string _hoverId = "";
         private string _pressId = "";
         private string _copiedIp = "";
 
-        private const int FormW = 376;
-        private const int Pad = 16;
-        private const int InnerW = FormW - Pad * 2;
+        private const int BaseW = 368;
+        private const int BasePad = 14;
+        private const int BaseInnerW = BaseW - BasePad * 2;
+        private int _formW;
+        private int _pad;
+        private int _innerW;
 
-        // Cached layout rectangles
+        // Cached layout coordinates (in physical pixels)
         private int _headerY;
         private int _wanCardY;
         private int _wanCardH;
         private int _sparkY;
         private int _sparkH;
         private int _tilesY;
+        private int _tileCols;
+        private int _tileH;
+        private int _tileGap;
         private int _ctrlCardY;
         private int _ctrlCardH;
         private int _ctrlDividerY;
         private int _footerY;
-        private int _footerH = 48;
+        private int _footerH;
         private bool _showWanCard;
         private bool _showSparkCard;
         private bool _showTempRow;
@@ -288,6 +297,10 @@ namespace NetcrazeProfiles
             _onOpenSettings = onOpenSettings;
 
             _p = ThemeHelper.GetPalette(true);
+            _s = FluentNative.GetDpiScale(IntPtr.Zero);
+            _accentFill = FluentNative.GetWin11AccentFill(_p.IsDark);
+            double accLum = (0.299 * _accentFill.R + 0.587 * _accentFill.G + 0.114 * _accentFill.B) / 255.0;
+            _accentFg = accLum > 0.52 ? Color.FromArgb(16, 18, 18) : Color.White;
 
             BuildPolicyTileList();
             if (!string.IsNullOrEmpty(tempTargetLabel))
@@ -390,9 +403,34 @@ namespace NetcrazeProfiles
             Invalidate();
         }
 
+        private int S(float v) { return (int)Math.Round(v * _s); }
+        private float SF(float v) { return v * _s; }
+
+        private Font MakeUiFont(float px96, FontStyle style)
+        {
+            return new Font(ThemeHelper.UiFontName, Math.Max(8f, px96 * _s), style, GraphicsUnit.Pixel);
+        }
+
+        private Font MakeDisplayFontPx(float px96, FontStyle style)
+        {
+            return new Font(ThemeHelper.DisplayFontName, Math.Max(8f, px96 * _s), style, GraphicsUnit.Pixel);
+        }
+
+        private Font MakeIconFontPx(float px96)
+        {
+            return new Font(string.IsNullOrEmpty(ThemeHelper.IconFontName) ? ThemeHelper.UiFontName : ThemeHelper.IconFontName, Math.Max(8f, px96 * _s), FontStyle.Regular, GraphicsUnit.Pixel);
+        }
+
         protected override void OnHandleCreated(EventArgs e)
         {
             base.OnHandleCreated(e);
+            float winScale = FluentNative.GetDpiScale(Handle);
+            if (Math.Abs(winScale - _s) > 0.02f)
+            {
+                _s = winScale;
+                ComputeLayout();
+                PositionNearTray();
+            }
             _acrylicActive = FluentNative.TryEnableAcrylic(Handle, _p.IsDark);
         }
 
@@ -409,23 +447,29 @@ namespace NetcrazeProfiles
         private void ComputeLayout()
         {
             _hits.Clear();
-            int y = 16;
+            _formW = S(BaseW);
+            _pad = S(BasePad);
+            _innerW = _formW - _pad * 2;
+            _footerH = S(46);
+
+            int y = S(16);
             _headerY = y;
-            y += 50;
+            y += S(48);
 
             _showWanCard = _wans.Count > 0;
             if (_showWanCard)
             {
+                int rowH = S(29);
                 _wanCardY = y;
-                _wanCardH = _wans.Count * 30 + 8;
+                _wanCardH = _wans.Count * rowH + S(8);
                 for (int i = 0; i < _wans.Count; i++)
                 {
                     WanInfo w = _wans[i];
                     if (w.Connected && !string.IsNullOrWhiteSpace(w.Ip))
                     {
                         string ip = w.Ip;
-                        int ry = _wanCardY + 4 + i * 30;
-                        Rectangle cr = new Rectangle(Pad + InnerW - 34, ry + 3, 26, 24);
+                        int ry = _wanCardY + S(4) + i * rowH;
+                        Rectangle cr = new Rectangle(_pad + _innerW - S(32), ry + S(2), S(25), rowH - S(4));
                         _hits.Add(new HitRegion
                         {
                             Id = "copy_" + i,
@@ -444,28 +488,31 @@ namespace NetcrazeProfiles
                         });
                     }
                 }
-                y += _wanCardH + 10;
+                y += _wanCardH + S(10);
             }
 
             _showSparkCard = !_awayMode && (_hasSpeed || _statusOk);
             if (_showSparkCard)
             {
                 _sparkY = y;
-                _sparkH = 66;
-                y += _sparkH + 12;
+                _sparkH = S(62);
+                y += _sparkH + S(10);
             }
 
-            // Policy Quick Toggle tiles (2 columns)
+            // Balanced Windows 11 Quick Settings Policy Tile Grid (zero orphan tiles!)
             _tilesY = y;
-            const int colGap = 8;
-            const int tileH = 48;
-            int colW = (InnerW - colGap) / 2;
-            for (int i = 0; i < _tilePolicies.Count; i++)
+            _tileGap = S(8);
+            int pCount = _tilePolicies.Count;
+            _tileCols = pCount <= 3 ? Math.Max(1, pCount) : (pCount == 4 ? 2 : 3);
+            _tileH = _tileCols >= 3 ? S(62) : S(46);
+            int colW = (_innerW - _tileGap * (_tileCols - 1)) / _tileCols;
+            for (int i = 0; i < pCount; i++)
             {
                 PolicyInfo pol = _tilePolicies[i];
-                int col = i % 2;
-                int row = i / 2;
-                Rectangle tr = new Rectangle(Pad + col * (colW + colGap), _tilesY + row * (tileH + colGap), colW, tileH);
+                int col = i % _tileCols;
+                int row = i / _tileCols;
+                int wTile = (col == _tileCols - 1) ? (_innerW - col * (colW + _tileGap)) : colW;
+                Rectangle tr = new Rectangle(_pad + col * (colW + _tileGap), _tilesY + row * (_tileH + _tileGap), wTile, _tileH);
                 string polId = pol.Id ?? "";
                 string polLabel = ResolveShortPolicyLabel(polId);
                 _hits.Add(new HitRegion
@@ -479,10 +526,10 @@ namespace NetcrazeProfiles
                     }
                 });
             }
-            int tileRows = (_tilePolicies.Count + 1) / 2;
-            y += tileRows * tileH + Math.Max(0, tileRows - 1) * colGap + 12;
+            int tileRows = (pCount + _tileCols - 1) / _tileCols;
+            y += tileRows * _tileH + Math.Max(0, tileRows - 1) * _tileGap + S(10);
 
-            // Controls card: Auto-switch toggle + optional Pause row + crystal-clear Temp switch row
+            // Controls card: Auto-switch toggle + symmetric Pause row + explicit Temp switch row
             bool isTempActive = _tempSwitchUntilUtc > DateTime.UtcNow;
             bool isPaused = _pauseUntilUtc > DateTime.UtcNow;
             _showPauseRow = _cfg.AutoSwitchEnabled;
@@ -491,22 +538,21 @@ namespace NetcrazeProfiles
             _ctrlCardY = y;
             int cy = _ctrlCardY;
 
-            // Auto toggle row (36px)
-            Rectangle toggleRect = new Rectangle(Pad + InnerW - 54, cy + 7, 42, 22);
+            int autoRowH = S(38);
             _hits.Add(new HitRegion
             {
                 Id = "auto_toggle",
-                Rect = new Rectangle(Pad, cy, InnerW, 36),
+                Rect = new Rectangle(_pad, cy, _innerW, autoRowH),
                 OnClick = () => { Close(); if (_onToggleAuto != null) _onToggleAuto(); }
             });
-            cy += 36;
+            cy += autoRowH;
 
-            // Pause sub-row (34px) when auto is enabled
             if (_showPauseRow)
             {
+                int pauseRowH = S(34);
                 if (isPaused)
                 {
-                    Rectangle rRes = new Rectangle(Pad + InnerW - 118, cy + 2, 106, 26);
+                    Rectangle rRes = new Rectangle(_pad + _innerW - S(112), cy + S(2), S(100), S(26));
                     _hits.Add(new HitRegion
                     {
                         Id = "pause_resume",
@@ -516,8 +562,11 @@ namespace NetcrazeProfiles
                 }
                 else
                 {
-                    Rectangle r30 = new Rectangle(Pad + InnerW - 144, cy + 2, 64, 26);
-                    Rectangle r60 = new Rectangle(Pad + InnerW - 74, cy + 2, 62, 26);
+                    int bw = S(62);
+                    int bgap = S(6);
+                    int xEnd = _pad + _innerW - S(12);
+                    Rectangle r60 = new Rectangle(xEnd - bw, cy + S(2), bw, S(26));
+                    Rectangle r30 = new Rectangle(r60.Left - bgap - bw, cy + S(2), bw, S(26));
                     _hits.Add(new HitRegion
                     {
                         Id = "pause_30",
@@ -531,16 +580,17 @@ namespace NetcrazeProfiles
                         OnClick = () => { Close(); if (_onPauseMinutes != null) _onPauseMinutes(60); }
                     });
                 }
-                cy += 34;
+                cy += pauseRowH;
             }
 
             if (_showTempRow)
             {
-                _ctrlDividerY = cy + 2;
-                cy += 8;
+                _ctrlDividerY = cy + S(2);
+                cy += S(7);
+                int tempRowH = S(34);
                 if (isTempActive)
                 {
-                    Rectangle rCancel = new Rectangle(Pad + InnerW - 102, cy + 3, 90, 26);
+                    Rectangle rCancel = new Rectangle(_pad + _innerW - S(98), cy + S(2), S(86), S(26));
                     _hits.Add(new HitRegion
                     {
                         Id = "temp_cancel",
@@ -550,12 +600,12 @@ namespace NetcrazeProfiles
                 }
                 else
                 {
-                    int pw = 48;
-                    int gap = 5;
-                    int xEnd = Pad + InnerW - 12;
-                    Rectangle b60 = new Rectangle(xEnd - pw, cy + 3, pw, 26);
-                    Rectangle b30 = new Rectangle(b60.Left - gap - pw, cy + 3, pw, 26);
-                    Rectangle b15 = new Rectangle(b30.Left - gap - pw, cy + 3, pw, 26);
+                    int pw = S(46);
+                    int gap = S(5);
+                    int xEnd = _pad + _innerW - S(12);
+                    Rectangle b60 = new Rectangle(xEnd - pw, cy + S(2), pw, S(26));
+                    Rectangle b30 = new Rectangle(b60.Left - gap - pw, cy + S(2), pw, S(26));
+                    Rectangle b15 = new Rectangle(b30.Left - gap - pw, cy + S(2), pw, S(26));
                     _hits.Add(new HitRegion
                     {
                         Id = "temp_15",
@@ -575,19 +625,18 @@ namespace NetcrazeProfiles
                         OnClick = () => { Close(); if (_onTempSwitchMinutes != null) _onTempSwitchMinutes(60); }
                     });
                 }
-                cy += 36;
+                cy += tempRowH;
             }
             else
             {
-                cy += 4;
+                cy += S(4);
             }
 
             _ctrlCardH = cy - _ctrlCardY;
-            y = _ctrlCardY + _ctrlCardH + 12;
+            y = _ctrlCardY + _ctrlCardH + S(12);
 
-            // Flat Win11 Quick Settings footer bar
             _footerY = y;
-            int fw = (FormW - 20) / 4;
+            int fw = (_formW - S(16)) / 4;
             string[] fIds = new string[] { "ft_router", "ft_log", "ft_refresh", "ft_settings" };
             Action[] fActs = new Action[]
             {
@@ -598,11 +647,11 @@ namespace NetcrazeProfiles
             };
             for (int i = 0; i < 4; i++)
             {
-                Rectangle fr = new Rectangle(10 + i * fw + 2, _footerY + 6, fw - 4, _footerH - 12);
+                Rectangle fr = new Rectangle(S(8) + i * fw + S(2), _footerY + S(6), fw - S(4), _footerH - S(12));
                 _hits.Add(new HitRegion { Id = fIds[i], Rect = fr, OnClick = fActs[i] });
             }
 
-            ClientSize = new Size(FormW, _footerY + _footerH);
+            ClientSize = new Size(_formW, _footerY + _footerH);
         }
 
         private HitRegion HitTest(Point pt)
@@ -756,10 +805,11 @@ namespace NetcrazeProfiles
             bool dark = _p.IsDark;
             if (acrylic)
             {
-                // Authentic Windows 11 Quick Settings Acrylic opacity (readable even over bright windows)
+                // Balanced tint lets Windows 11 DWM DWMSBT_TRANSIENTWINDOW Acrylic blur shine through
+                // while keeping text crisp and readable even over bright white/neon windows.
                 Color baseTint = dark
-                    ? Color.FromArgb(204, 28, 28, 30)
-                    : Color.FromArgb(212, 243, 244, 246);
+                    ? Color.FromArgb(124, 24, 24, 26)
+                    : Color.FromArgb(128, 246, 246, 248);
                 g.Clear(Color.Transparent);
                 using (Brush tb = new SolidBrush(baseTint))
                     g.FillRectangle(tb, 0, 0, w, h);
@@ -769,129 +819,137 @@ namespace NetcrazeProfiles
                 g.Clear(_p.Back);
             }
 
-            Color cardFill = dark ? Color.FromArgb(20, 255, 255, 255) : Color.FromArgb(195, 255, 255, 255);
-            Color cardBorder = dark ? Color.FromArgb(24, 255, 255, 255) : Color.FromArgb(18, 0, 0, 0);
-            Color dividerCol = dark ? Color.FromArgb(20, 255, 255, 255) : Color.FromArgb(18, 0, 0, 0);
-            Color pillFill = dark ? Color.FromArgb(24, 255, 255, 255) : Color.FromArgb(170, 255, 255, 255);
-            Color pillHover = dark ? Color.FromArgb(46, 255, 255, 255) : Color.FromArgb(230, 255, 255, 255);
-            Color pillPress = dark ? Color.FromArgb(14, 255, 255, 255) : Color.FromArgb(130, 255, 255, 255);
-            Color pillBorder = dark ? Color.FromArgb(32, 255, 255, 255) : Color.FromArgb(24, 0, 0, 0);
-            Color footerFill = dark ? Color.FromArgb(90, 0, 0, 0) : Color.FromArgb(16, 0, 0, 0);
-            Color textPrimary = dark ? Color.FromArgb(248, 248, 248) : Color.FromArgb(24, 24, 24);
-            Color textMuted = dark ? Color.FromArgb(186, 190, 198) : Color.FromArgb(92, 96, 102);
-            Color accentInk = dark ? ThemeHelper.Blend(_p.Accent, Color.White, 0.35) : _p.Accent;
+            Color cardFill = dark ? Color.FromArgb(14, 255, 255, 255) : Color.FromArgb(175, 255, 255, 255);
+            Color cardBorderTop = dark ? Color.FromArgb(30, 255, 255, 255) : Color.FromArgb(24, 0, 0, 0);
+            Color cardBorder = dark ? Color.FromArgb(16, 255, 255, 255) : Color.FromArgb(16, 0, 0, 0);
+            Color dividerCol = dark ? Color.FromArgb(18, 255, 255, 255) : Color.FromArgb(16, 0, 0, 0);
+            Color tileIdleFill = dark ? Color.FromArgb(16, 255, 255, 255) : Color.FromArgb(180, 255, 255, 255);
+            Color tileHoverFill = dark ? Color.FromArgb(28, 255, 255, 255) : Color.FromArgb(225, 255, 255, 255);
+            Color tilePressFill = dark ? Color.FromArgb(10, 255, 255, 255) : Color.FromArgb(140, 255, 255, 255);
+            Color pillFill = dark ? Color.FromArgb(18, 255, 255, 255) : Color.FromArgb(180, 255, 255, 255);
+            Color pillHover = dark ? Color.FromArgb(34, 255, 255, 255) : Color.FromArgb(230, 255, 255, 255);
+            Color pillPress = dark ? Color.FromArgb(10, 255, 255, 255) : Color.FromArgb(140, 255, 255, 255);
+            Color pillBorder = dark ? Color.FromArgb(28, 255, 255, 255) : Color.FromArgb(22, 0, 0, 0);
+            Color footerFill = dark ? Color.FromArgb(62, 0, 0, 0) : Color.FromArgb(14, 0, 0, 0);
+            Color textPrimary = dark ? Color.FromArgb(250, 250, 250) : Color.FromArgb(24, 24, 24);
+            Color textMuted = dark ? Color.FromArgb(196, 198, 204) : Color.FromArgb(88, 92, 98);
+            Color accentInk = _accentFill;
 
-            // 1. Header
+            // 1. Header directly on Acrylic glass
             string curLabel = ResolvePolicyLabel(_currentPolicy);
-            Color curColor = _statusOk ? PolicyStyleHelper.ResolveColor(_cfg, _currentPolicy) : Color.FromArgb(100, 116, 139);
+            Color curColor = _statusOk ? PolicyStyleHelper.ResolveColor(_cfg, _currentPolicy) : Color.FromArgb(120, 130, 145);
             string curBadge = _statusOk ? PolicyStyleHelper.ResolveBadge(_cfg, _currentPolicy, curLabel) : "?";
-            if (_autoSwitched && _statusOk) { curColor = Color.FromArgb(245, 158, 11); curBadge = "P"; }
+            if (_autoSwitched && _statusOk) { curColor = Color.FromArgb(245, 158, 11); curBadge = "A"; }
 
-            DrawRoundedBadge(g, new Rectangle(Pad, _headerY + 2, 36, 36), curColor, curBadge, 10);
+            DrawSoftPolicyEmblem(g, new Rectangle(_pad, _headerY + S(1), S(36), S(36)), curColor, curBadge, S(8), dark);
 
             string devName = string.IsNullOrWhiteSpace(_cfg.TargetName) ? _cfg.TargetMac : _cfg.TargetName;
             if (string.IsNullOrWhiteSpace(devName)) devName = "Netcraze Profiles";
             bool showPing = _pingMs != int.MinValue && !_awayMode;
-            int pingPillW = showPing ? 72 : 0;
+            int pingPillW = showPing ? S(66) : 0;
 
-            using (Font fTitle = ThemeHelper.MakeDisplayFont(11.0f, FontStyle.Bold))
+            using (Font fTitle = MakeDisplayFontPx(14.5f, FontStyle.Bold))
             using (Brush bt = new SolidBrush(textPrimary))
             {
-                StringFormat sf = MakeTrimFormat(StringAlignment.Near);
-                g.DrawString(devName, fTitle, bt, new RectangleF(Pad + 46, _headerY, InnerW - 46 - pingPillW - (showPing ? 6 : 0), 22), sf);
+                g.DrawString(devName, fTitle, bt, new RectangleF(_pad + S(46), _headerY, _innerW - S(46) - pingPillW - (showPing ? S(8) : 0), S(21)), MakeTrimFormat(StringAlignment.Near));
             }
 
             string statusText;
             if (_awayMode) statusText = L.T("Away (paused)", "Вне дома (пауза)");
             else if (!_statusOk) statusText = _authPaused ? L.AuthPaused : L.Disconnected;
-            else if (_autoSwitched && !string.IsNullOrEmpty(_matchedProc)) statusText = curLabel + " (" + L.AutoLabel + ": " + _matchedProc + ")";
+            else if (_autoSwitched && !string.IsNullOrEmpty(_matchedProc)) statusText = curLabel + " · " + L.AutoLabel + ": " + _matchedProc;
             else statusText = curLabel;
 
-            using (Font fSub = ThemeHelper.MakeFont(8.4f, FontStyle.Regular))
+            using (Font fSub = MakeUiFont(11.5f, FontStyle.Regular))
             using (Brush bm = new SolidBrush(textMuted))
             {
-                StringFormat sf = MakeTrimFormat(StringAlignment.Near);
-                g.DrawString(statusText, fSub, bm, new RectangleF(Pad + 46, _headerY + 21, InnerW - 46, 18), sf);
+                g.DrawString(statusText, fSub, bm, new RectangleF(_pad + S(46), _headerY + S(20), _innerW - S(46), S(18)), MakeTrimFormat(StringAlignment.Near));
             }
 
             if (showPing)
             {
                 Color pCol = PingMonitor.LatencyColor(_pingMs, textMuted);
                 string pTxt = PingMonitor.Format(_pingMs);
-                Rectangle pr = new Rectangle(FormW - Pad - pingPillW, _headerY + 4, pingPillW, 22);
-                using (GraphicsPath bp = ThemeHelper.CreateRoundedRect(pr, 11))
-                using (Brush bg = new SolidBrush(Color.FromArgb(46, pCol.R, pCol.G, pCol.B)))
-                using (Pen pen = new Pen(Color.FromArgb(110, pCol.R, pCol.G, pCol.B), 1f))
-                {
-                    g.FillPath(bg, bp);
-                    g.DrawPath(pen, bp);
-                }
-                using (Font pf = ThemeHelper.MakeFont(7.8f, FontStyle.Bold))
-                using (Brush pb = new SolidBrush(pCol))
-                {
-                    g.DrawString(pTxt, pf, pb, pr, MakeCenterFormat());
-                }
+                Rectangle pr = new Rectangle(_formW - _pad - pingPillW, _headerY + S(6), pingPillW, S(24));
+                DrawElevatedGlassCard(g, pr, S(12), pillFill, cardBorderTop, cardBorder);
+                int dot = S(6);
+                using (Brush db = new SolidBrush(pCol))
+                    g.FillEllipse(db, pr.Left + S(9), pr.Top + (pr.Height - dot) / 2, dot, dot);
+                using (Font pf = MakeUiFont(11.0f, FontStyle.Regular))
+                using (Brush pb = new SolidBrush(textPrimary))
+                    g.DrawString(pTxt, pf, pb, new RectangleF(pr.Left + S(17), pr.Top, pr.Width - S(22), pr.Height), MakeTrimFormat(StringAlignment.Center));
             }
 
             // 2. Multi-WAN providers glass card
             if (_showWanCard)
             {
-                Rectangle wr = new Rectangle(Pad, _wanCardY, InnerW, _wanCardH);
-                DrawGlassCard(g, wr, 10, cardFill, cardBorder);
+                int rowH = S(29);
+                Rectangle wr = new Rectangle(_pad, _wanCardY, _innerW, _wanCardH);
+                DrawElevatedGlassCard(g, wr, S(8), cardFill, cardBorderTop, cardBorder);
                 for (int i = 0; i < _wans.Count; i++)
                 {
                     WanInfo wi = _wans[i];
-                    int ry = _wanCardY + 4 + i * 30;
+                    int ry = _wanCardY + S(4) + i * rowH;
                     if (i > 0)
                     {
                         using (Pen dp = new Pen(dividerCol, 1f))
-                            g.DrawLine(dp, Pad + 12, ry, Pad + InnerW - 12, ry);
+                            g.DrawLine(dp, _pad + S(12), ry, _pad + _innerW - S(12), ry);
                     }
 
                     Color dotColor;
-                    if (wi.Connected && wi.IsDefaultGw) dotColor = Color.FromArgb(16, 185, 129);
-                    else if (wi.Connected) dotColor = Color.FromArgb(59, 130, 246);
-                    else if (wi.Link) dotColor = Color.FromArgb(245, 158, 11);
-                    else dotColor = Color.FromArgb(239, 68, 68);
+                    if (wi.Connected && wi.IsDefaultGw) dotColor = Color.FromArgb(52, 211, 153);
+                    else if (wi.Connected) dotColor = Color.FromArgb(96, 165, 250);
+                    else if (wi.Link) dotColor = Color.FromArgb(251, 191, 36);
+                    else dotColor = Color.FromArgb(248, 113, 113);
+                    int dotSz = S(7);
                     using (Brush db = new SolidBrush(dotColor))
-                        g.FillEllipse(db, Pad + 12, ry + 11, 8, 8);
+                        g.FillEllipse(db, _pad + S(12), ry + (rowH - dotSz) / 2, dotSz, dotSz);
 
-                    string tag = wi.IsDefaultGw ? " ★" : "";
                     string stateText;
                     if (wi.Connected) stateText = string.IsNullOrWhiteSpace(wi.Ip) ? L.T("online", "онлайн") : wi.Ip;
                     else if (wi.Link) stateText = L.T("no IP", "нет IP");
                     else stateText = L.T("offline", "нет связи");
 
                     bool hasCopy = wi.Connected && !string.IsNullOrWhiteSpace(wi.Ip);
-                    int rightPad = hasCopy ? 38 : 12;
+                    int rightPad = hasCopy ? S(36) : S(12);
 
-                    using (Font fName = ThemeHelper.MakeFont(8.6f, wi.IsDefaultGw ? FontStyle.Bold : FontStyle.Regular))
+                    using (Font fName = MakeUiFont(12.0f, wi.IsDefaultGw ? FontStyle.Bold : FontStyle.Regular))
                     using (Brush bn = new SolidBrush(wi.Connected ? textPrimary : textMuted))
                     {
-                        g.DrawString(wi.DisplayName + tag, fName, bn, new RectangleF(Pad + 27, ry, InnerW - 27 - rightPad - 96, 30), MakeTrimFormat(StringAlignment.Near));
+                        float nameX = _pad + S(26);
+                        float maxNameW = _innerW - S(26) - rightPad - S(104);
+                        SizeF sz = g.MeasureString(wi.DisplayName, fName);
+                        g.DrawString(wi.DisplayName, fName, bn, new RectangleF(nameX, ry, maxNameW, rowH), MakeTrimFormat(StringAlignment.Near));
+                        if (wi.IsDefaultGw && ThemeHelper.HasIconFont)
+                        {
+                            float starX = Math.Min(nameX + sz.Width + S(2), nameX + maxNameW - S(14));
+                            using (Font sf = MakeIconFontPx(10.5f))
+                            using (Brush sb = new SolidBrush(Color.FromArgb(245, 185, 66)))
+                                g.DrawString(FluentGlyphs.Star, sf, sb, new RectangleF(starX, ry, S(14), rowH), MakeCenterFormat());
+                        }
                     }
 
-                    using (Font fIp = ThemeHelper.MakeFont(8.2f, FontStyle.Regular))
+                    using (Font fIp = MakeUiFont(11.3f, FontStyle.Regular))
                     using (Brush bip = new SolidBrush(wi.Connected ? textMuted : Color.FromArgb(248, 113, 113)))
                     {
-                        g.DrawString(stateText, fIp, bip, new RectangleF(Pad + InnerW - rightPad - 102, ry, 96, 30), MakeTrimFormat(StringAlignment.Far));
+                        g.DrawString(stateText, fIp, bip, new RectangleF(_pad + _innerW - rightPad - S(106), ry, S(100), rowH), MakeTrimFormat(StringAlignment.Far));
                     }
 
                     if (hasCopy)
                     {
                         string hid = "copy_" + i;
-                        Rectangle cr = new Rectangle(Pad + InnerW - 34, ry + 3, 26, 24);
+                        Rectangle cr = new Rectangle(_pad + _innerW - S(32), ry + S(2), S(25), rowH - S(4));
                         bool isCopied = !string.IsNullOrEmpty(_copiedIp) && _copiedIp == wi.Ip;
                         if (_hoverId == hid || _pressId == hid)
                         {
-                            using (GraphicsPath hp = ThemeHelper.CreateRoundedRect(cr, 6))
+                            using (GraphicsPath hp = ThemeHelper.CreateRoundedRect(cr, S(5)))
                             using (Brush hb = new SolidBrush(_pressId == hid ? pillPress : pillHover))
                                 g.FillPath(hb, hp);
                         }
                         if (ThemeHelper.HasIconFont)
                         {
-                            using (Font icf = ThemeHelper.MakeIconFont(8.8f))
-                            using (Brush ib = new SolidBrush(isCopied ? Color.FromArgb(16, 185, 129) : textMuted))
+                            using (Font icf = MakeIconFontPx(11.5f))
+                            using (Brush ib = new SolidBrush(isCopied ? Color.FromArgb(52, 211, 153) : textMuted))
                                 g.DrawString(isCopied ? FluentGlyphs.Check : FluentGlyphs.Copy, icf, ib, cr, MakeCenterFormat());
                         }
                     }
@@ -901,187 +959,226 @@ namespace NetcrazeProfiles
             // 3. Live speed sparkline glass card
             if (_showSparkCard)
             {
-                Rectangle sr = new Rectangle(Pad, _sparkY, InnerW, _sparkH);
-                DrawGlassCard(g, sr, 10, cardFill, cardBorder);
+                Rectangle sr = new Rectangle(_pad, _sparkY, _innerW, _sparkH);
+                DrawElevatedGlassCard(g, sr, S(8), cardFill, cardBorderTop, cardBorder);
                 DrawSparkline(g, sr, textMuted, dividerCol);
             }
 
-            // 4. Windows 11 Quick Settings Policy Tiles
-            const int colGap = 8;
-            const int tileH = 48;
-            int colW = (InnerW - colGap) / 2;
-            for (int i = 0; i < _tilePolicies.Count; i++)
+            // 4. Balanced Windows 11 Quick Settings Policy Tiles
+            int pCount = _tilePolicies.Count;
+            int colW = (_innerW - _tileGap * (_tileCols - 1)) / _tileCols;
+            bool compact3 = _tileCols >= 3;
+            for (int i = 0; i < pCount; i++)
             {
                 PolicyInfo pol = _tilePolicies[i];
-                int col = i % 2;
-                int row = i / 2;
-                Rectangle tr = new Rectangle(Pad + col * (colW + colGap), _tilesY + row * (tileH + colGap), colW, tileH);
+                int col = i % _tileCols;
+                int row = i / _tileCols;
+                int wTile = (col == _tileCols - 1) ? (_innerW - col * (colW + _tileGap)) : colW;
+                Rectangle tr = new Rectangle(_pad + col * (colW + _tileGap), _tilesY + row * (_tileH + _tileGap), wTile, _tileH);
                 bool active = string.Equals(_currentPolicy, pol.Id ?? "", StringComparison.OrdinalIgnoreCase);
                 string shortName = ResolveShortPolicyLabel(pol.Id ?? "");
-                Color badgeColor = PolicyStyleHelper.ResolveColor(_cfg, pol.Id);
+                Color polColor = PolicyStyleHelper.ResolveColor(_cfg, pol.Id);
                 string badge = PolicyStyleHelper.ResolveBadge(_cfg, pol.Id, shortName);
                 string hid = "tile_" + i;
                 bool hov = _hoverId == hid;
                 bool prs = _pressId == hid;
 
+                int rad = S(6);
                 if (active)
                 {
                     Color fill = prs
-                        ? ThemeHelper.Blend(badgeColor, Color.Black, 0.16)
-                        : (hov ? ThemeHelper.Blend(badgeColor, Color.White, 0.10) : badgeColor);
-                    double lum = (0.299 * fill.R + 0.587 * fill.G + 0.114 * fill.B) / 255.0;
-                    Color fg = lum > 0.62 ? Color.FromArgb(16, 16, 16) : Color.White;
-                    Color badgeBg = lum > 0.62 ? Color.FromArgb(36, 0, 0, 0) : Color.FromArgb(46, 255, 255, 255);
-
-                    using (GraphicsPath tp = ThemeHelper.CreateRoundedRect(tr, 9))
+                        ? ThemeHelper.Blend(_accentFill, Color.Black, 0.14)
+                        : (hov ? ThemeHelper.Blend(_accentFill, Color.White, 0.12) : _accentFill);
+                    using (GraphicsPath tp = ThemeHelper.CreateRoundedRect(tr, rad))
                     using (Brush bg = new SolidBrush(fill))
-                    using (Pen sheen = new Pen(Color.FromArgb(48, 255, 255, 255), 1f))
+                    using (Pen topEdge = new Pen(Color.FromArgb(dark ? 64 : 38, 255, 255, 255), 1f))
                     {
                         g.FillPath(bg, tp);
-                        g.DrawLine(sheen, tr.Left + 10, tr.Top + 1, tr.Right - 10, tr.Top + 1);
+                        g.DrawLine(topEdge, tr.Left + rad, tr.Top + 1, tr.Right - rad, tr.Top + 1);
                     }
 
-                    Rectangle br = new Rectangle(tr.Left + 10, tr.Top + (tr.Height - 28) / 2, 28, 28);
-                    using (GraphicsPath bp = ThemeHelper.CreateRoundedRect(br, 7))
-                    using (Brush bbg = new SolidBrush(badgeBg))
-                        g.FillPath(bbg, bp);
-                    using (Font bf = new Font(ThemeHelper.DisplayFontName, badge.Length > 1 ? 10.5f : 12.5f, FontStyle.Bold, GraphicsUnit.Pixel))
-                    using (Brush btb = new SolidBrush(fg))
-                        g.DrawString(badge, bf, btb, new RectangleF(br.X, br.Y + 0.5f, br.Width, br.Height), MakeCenterFormat());
-
-                    using (Font tf = ThemeHelper.MakeFont(9.0f, FontStyle.Bold))
-                    using (Brush tb = new SolidBrush(fg))
-                        g.DrawString(shortName, tf, tb, new RectangleF(br.Right + 9, tr.Top, tr.Width - 66, tr.Height), MakeTrimFormat(StringAlignment.Near));
-
-                    if (ThemeHelper.HasIconFont)
+                    if (compact3)
                     {
-                        using (Font cf = ThemeHelper.MakeIconFont(9.2f))
-                        using (Brush cb = new SolidBrush(fg))
-                            g.DrawString(FluentGlyphs.Check, cf, cb, new RectangleF(tr.Right - 24, tr.Top, 18, tr.Height), MakeCenterFormat());
+                        int sz = S(22);
+                        Rectangle cr = new Rectangle(tr.Left + (tr.Width - sz) / 2, tr.Top + S(10), sz, sz);
+                        using (Brush cbg = new SolidBrush(Color.FromArgb(30, _accentFg.R, _accentFg.G, _accentFg.B)))
+                            g.FillEllipse(cbg, cr);
+                        using (Font bf = MakeDisplayFontPx(badge.Length > 1 ? 9.5f : 11.5f, FontStyle.Bold))
+                        using (Brush btb = new SolidBrush(_accentFg))
+                            g.DrawString(badge, bf, btb, new RectangleF(cr.X, cr.Y, cr.Width, cr.Height), MakeCenterFormat());
+
+                        using (Font tf = MakeUiFont(11.6f, FontStyle.Bold))
+                        using (Brush tb = new SolidBrush(_accentFg))
+                            g.DrawString(shortName, tf, tb, new RectangleF(tr.Left + S(4), tr.Top + S(35), tr.Width - S(8), S(20)), MakeTrimFormat(StringAlignment.Center));
+                    }
+                    else
+                    {
+                        int sz = S(24);
+                        Rectangle cr = new Rectangle(tr.Left + S(11), tr.Top + (tr.Height - sz) / 2, sz, sz);
+                        using (Brush cbg = new SolidBrush(Color.FromArgb(30, _accentFg.R, _accentFg.G, _accentFg.B)))
+                            g.FillEllipse(cbg, cr);
+                        using (Font bf = MakeDisplayFontPx(badge.Length > 1 ? 9.5f : 11.5f, FontStyle.Bold))
+                        using (Brush btb = new SolidBrush(_accentFg))
+                            g.DrawString(badge, bf, btb, cr, MakeCenterFormat());
+                        using (Font tf = MakeUiFont(12.2f, FontStyle.Bold))
+                        using (Brush tb = new SolidBrush(_accentFg))
+                            g.DrawString(shortName, tf, tb, new RectangleF(cr.Right + S(9), tr.Top, tr.Width - S(62), tr.Height), MakeTrimFormat(StringAlignment.Near));
+                        if (ThemeHelper.HasIconFont)
+                        {
+                            using (Font cf = MakeIconFontPx(11.5f))
+                            using (Brush cb = new SolidBrush(_accentFg))
+                                g.DrawString(FluentGlyphs.Check, cf, cb, new RectangleF(tr.Right - S(26), tr.Top, S(18), tr.Height), MakeCenterFormat());
+                        }
                     }
                 }
                 else
                 {
-                    Color fill = prs ? pillPress : (hov ? pillHover : cardFill);
-                    DrawGlassCard(g, tr, 9, fill, cardBorder);
-                    DrawRoundedBadge(g, new Rectangle(tr.Left + 10, tr.Top + (tr.Height - 28) / 2, 28, 28), badgeColor, badge, 7);
-                    using (Font tf = ThemeHelper.MakeFont(9.0f, FontStyle.Regular))
-                    using (Brush tb = new SolidBrush(textPrimary))
-                        g.DrawString(shortName, tf, tb, new RectangleF(tr.Left + 47, tr.Top, tr.Width - 54, tr.Height), MakeTrimFormat(StringAlignment.Near));
+                    Color fill = prs ? tilePressFill : (hov ? tileHoverFill : tileIdleFill);
+                    DrawElevatedGlassCard(g, tr, rad, fill, cardBorderTop, cardBorder);
+                    if (compact3)
+                    {
+                        int sz = S(22);
+                        Rectangle cr = new Rectangle(tr.Left + (tr.Width - sz) / 2, tr.Top + S(10), sz, sz);
+                        using (Brush cbg = new SolidBrush(Color.FromArgb(dark ? 42 : 28, polColor.R, polColor.G, polColor.B)))
+                            g.FillEllipse(cbg, cr);
+                        Color fgLetter = dark ? ThemeHelper.Blend(polColor, Color.White, 0.35) : polColor;
+                        using (Font bf = MakeDisplayFontPx(badge.Length > 1 ? 9.5f : 11.5f, FontStyle.Bold))
+                        using (Brush btb = new SolidBrush(fgLetter))
+                            g.DrawString(badge, bf, btb, cr, MakeCenterFormat());
+                        using (Font tf = MakeUiFont(11.6f, FontStyle.Regular))
+                        using (Brush tb = new SolidBrush(textPrimary))
+                            g.DrawString(shortName, tf, tb, new RectangleF(tr.Left + S(4), tr.Top + S(35), tr.Width - S(8), S(20)), MakeTrimFormat(StringAlignment.Center));
+                    }
+                    else
+                    {
+                        int sz = S(24);
+                        Rectangle cr = new Rectangle(tr.Left + S(11), tr.Top + (tr.Height - sz) / 2, sz, sz);
+                        using (Brush cbg = new SolidBrush(Color.FromArgb(dark ? 46 : 30, polColor.R, polColor.G, polColor.B)))
+                            g.FillEllipse(cbg, cr);
+                        Color fgLetter = dark ? ThemeHelper.Blend(polColor, Color.White, 0.35) : polColor;
+                        using (Font bf = MakeDisplayFontPx(badge.Length > 1 ? 9.5f : 11.5f, FontStyle.Bold))
+                        using (Brush btb = new SolidBrush(fgLetter))
+                            g.DrawString(badge, bf, btb, cr, MakeCenterFormat());
+                        using (Font tf = MakeUiFont(12.2f, FontStyle.Regular))
+                        using (Brush tb = new SolidBrush(textPrimary))
+                            g.DrawString(shortName, tf, tb, new RectangleF(cr.Right + S(9), tr.Top, tr.Width - S(48), tr.Height), MakeTrimFormat(StringAlignment.Near));
+                    }
                 }
             }
 
             // 5. Automation & Timed switch glass card
-            Rectangle crAll = new Rectangle(Pad, _ctrlCardY, InnerW, _ctrlCardH);
-            DrawGlassCard(g, crAll, 10, cardFill, cardBorder);
+            Rectangle crAll = new Rectangle(_pad, _ctrlCardY, _innerW, _ctrlCardH);
+            DrawElevatedGlassCard(g, crAll, S(8), cardFill, cardBorderTop, cardBorder);
 
             bool isPaused = _pauseUntilUtc > DateTime.UtcNow;
             bool isTempActive = _tempSwitchUntilUtc > DateTime.UtcNow;
 
             int cy = _ctrlCardY;
-            // Row 1: Auto-switch toggle (real Win11 pill switch)
+            int autoRowH = S(38);
             if (_hoverId == "auto_toggle")
             {
-                Rectangle rowHov = new Rectangle(Pad + 3, cy + 3, InnerW - 6, 32);
-                using (GraphicsPath rhp = ThemeHelper.CreateRoundedRect(rowHov, 7))
-                using (Brush hb = new SolidBrush(Color.FromArgb(dark ? 16 : 12, dark ? 255 : 0, dark ? 255 : 0, dark ? 255 : 0)))
+                Rectangle rowHov = new Rectangle(_pad + S(3), cy + S(3), _innerW - S(6), autoRowH - S(6));
+                using (GraphicsPath rhp = ThemeHelper.CreateRoundedRect(rowHov, S(5)))
+                using (Brush hb = new SolidBrush(Color.FromArgb(dark ? 14 : 10, dark ? 255 : 0, dark ? 255 : 0, dark ? 255 : 0)))
                     g.FillPath(hb, rhp);
             }
             if (ThemeHelper.HasIconFont)
             {
-                using (Font icf = ThemeHelper.MakeIconFont(9.5f))
+                using (Font icf = MakeIconFontPx(12.5f))
                 using (Brush ib = new SolidBrush(_cfg.AutoSwitchEnabled && !isPaused ? accentInk : textMuted))
-                    g.DrawString(FluentGlyphs.Lightning, icf, ib, new RectangleF(Pad + 10, cy, 20, 36), MakeCenterFormat());
+                    g.DrawString(FluentGlyphs.Lightning, icf, ib, new RectangleF(_pad + S(10), cy, S(20), autoRowH), MakeCenterFormat());
             }
             string autoLabel = L.T("Auto-switch rules", "Автопереключение");
-            using (Font af = ThemeHelper.MakeFont(8.8f, FontStyle.Regular))
+            using (Font af = MakeUiFont(12.0f, FontStyle.Regular))
             using (Brush ab = new SolidBrush(textPrimary))
-                g.DrawString(autoLabel, af, ab, new RectangleF(Pad + 32, cy, InnerW - 92, 36), MakeTrimFormat(StringAlignment.Near));
+                g.DrawString(autoLabel, af, ab, new RectangleF(_pad + S(32), cy, _innerW - S(92), autoRowH), MakeTrimFormat(StringAlignment.Near));
 
-            DrawPillToggle(g, new Rectangle(Pad + InnerW - 52, cy + 8, 40, 20), _cfg.AutoSwitchEnabled, dark);
-            cy += 36;
+            DrawPillToggle(g, new Rectangle(_pad + _innerW - S(52), cy + (autoRowH - S(20)) / 2, S(40), S(20)), _cfg.AutoSwitchEnabled, dark);
+            cy += autoRowH;
 
-            // Row 2: Pause auto-switch (ONLY when Auto is ON, symmetric pill buttons!)
             if (_showPauseRow)
             {
+                int pauseRowH = S(34);
                 Color pauseAmber = dark ? Color.FromArgb(251, 191, 36) : Color.FromArgb(217, 119, 6);
                 if (ThemeHelper.HasIconFont)
                 {
-                    using (Font icf = ThemeHelper.MakeIconFont(8.2f))
+                    using (Font icf = MakeIconFontPx(11.0f))
                     using (Brush ib = new SolidBrush(isPaused ? pauseAmber : textMuted))
-                        g.DrawString(FluentGlyphs.Pause, icf, ib, new RectangleF(Pad + 11, cy - 1, 18, 30), MakeCenterFormat());
+                        g.DrawString(FluentGlyphs.Pause, icf, ib, new RectangleF(_pad + S(10), cy - S(1), S(20), S(30)), MakeCenterFormat());
                 }
 
                 if (isPaused)
                 {
                     int minsLeft = Math.Max(1, (int)Math.Ceiling((_pauseUntilUtc - DateTime.UtcNow).TotalMinutes));
                     string pTxt = L.T("Paused · " + minsLeft + " min left", "Пауза · ещё " + minsLeft + " мин");
-                    using (Font pf = ThemeHelper.MakeFont(8.2f, FontStyle.Regular))
+                    using (Font pf = MakeUiFont(11.4f, FontStyle.Regular))
                     using (Brush pb = new SolidBrush(pauseAmber))
-                        g.DrawString(pTxt, pf, pb, new RectangleF(Pad + 32, cy, InnerW - 156, 30), MakeTrimFormat(StringAlignment.Near));
+                        g.DrawString(pTxt, pf, pb, new RectangleF(_pad + S(32), cy, _innerW - S(150), S(30)), MakeTrimFormat(StringAlignment.Near));
 
-                    Rectangle rRes = new Rectangle(Pad + InnerW - 118, cy + 2, 106, 26);
+                    Rectangle rRes = new Rectangle(_pad + _innerW - S(112), cy + S(2), S(100), S(26));
                     DrawPillButton(g, rRes, L.T("Resume", "Возобновить"), "pause_resume", pillFill, pillHover, pillPress, pillBorder, textPrimary, false);
                 }
                 else
                 {
-                    using (Font pf = ThemeHelper.MakeFont(8.2f, FontStyle.Regular))
+                    using (Font pf = MakeUiFont(11.4f, FontStyle.Regular))
                     using (Brush pb = new SolidBrush(textMuted))
-                        g.DrawString(L.T("Pause auto-switch:", "Пауза авто:"), pf, pb, new RectangleF(Pad + 32, cy, 140, 30), MakeTrimFormat(StringAlignment.Near));
+                        g.DrawString(L.T("Pause auto:", "Пауза авто:"), pf, pb, new RectangleF(_pad + S(32), cy, S(140), S(30)), MakeTrimFormat(StringAlignment.Near));
 
-                    Rectangle r30 = new Rectangle(Pad + InnerW - 144, cy + 2, 64, 26);
-                    Rectangle r60 = new Rectangle(Pad + InnerW - 74, cy + 2, 62, 26);
+                    int bw = S(62);
+                    int bgap = S(6);
+                    int xEnd = _pad + _innerW - S(12);
+                    Rectangle r60 = new Rectangle(xEnd - bw, cy + S(2), bw, S(26));
+                    Rectangle r30 = new Rectangle(r60.Left - bgap - bw, cy + S(2), bw, S(26));
                     DrawPillButton(g, r30, L.T("30 min", "30 мин"), "pause_30", pillFill, pillHover, pillPress, pillBorder, textPrimary, false);
                     DrawPillButton(g, r60, L.T("1 hour", "1 час"), "pause_60", pillFill, pillHover, pillPress, pillBorder, textPrimary, false);
                 }
-                cy += 34;
+                cy += pauseRowH;
             }
 
-            // Row 3: Crystal-clear Temporary Switch showing the EXACT destination policy!
             if (_showTempRow)
             {
                 using (Pen dp = new Pen(dividerCol, 1f))
-                    g.DrawLine(dp, Pad + 12, _ctrlDividerY, Pad + InnerW - 12, _ctrlDividerY);
-                cy += 8;
+                    g.DrawLine(dp, _pad + S(12), _ctrlDividerY, _pad + _innerW - S(12), _ctrlDividerY);
+                cy += S(7);
 
                 if (ThemeHelper.HasIconFont)
                 {
-                    using (Font icf = ThemeHelper.MakeIconFont(8.5f))
+                    using (Font icf = MakeIconFontPx(11.5f))
                     using (Brush ib = new SolidBrush(isTempActive ? accentInk : textMuted))
-                        g.DrawString(FluentGlyphs.Timer, icf, ib, new RectangleF(Pad + 11, cy, 18, 32), MakeCenterFormat());
+                        g.DrawString(FluentGlyphs.Timer, icf, ib, new RectangleF(_pad + S(10), cy, S(20), S(30)), MakeCenterFormat());
                 }
 
                 if (isTempActive)
                 {
                     int minsLeft = Math.Max(1, (int)Math.Ceiling((_tempSwitchUntilUtc - DateTime.UtcNow).TotalMinutes));
                     string tTxt = _tempSwitchLabel + " · " + minsLeft + L.T("m left", " мин");
-                    using (Font tf = ThemeHelper.MakeFont(8.3f, FontStyle.Bold))
+                    using (Font tf = MakeUiFont(11.5f, FontStyle.Bold))
                     using (Brush tb = new SolidBrush(accentInk))
-                        g.DrawString(tTxt, tf, tb, new RectangleF(Pad + 32, cy, InnerW - 140, 32), MakeTrimFormat(StringAlignment.Near));
+                        g.DrawString(tTxt, tf, tb, new RectangleF(_pad + S(32), cy, _innerW - S(136), S(30)), MakeTrimFormat(StringAlignment.Near));
 
-                    Rectangle rCancel = new Rectangle(Pad + InnerW - 102, cy + 3, 90, 26);
+                    Rectangle rCancel = new Rectangle(_pad + _innerW - S(98), cy + S(2), S(86), S(26));
                     DrawPillButton(g, rCancel, L.T("Restore", "Вернуть"), "temp_cancel", pillFill, pillHover, pillPress, pillBorder, textPrimary, false);
                 }
                 else
                 {
                     string cap = L.T("Temp → ", "На время → ") + _tempTargetLabel;
-                    using (Font tf = ThemeHelper.MakeFont(8.2f, FontStyle.Regular))
+                    using (Font tf = MakeUiFont(11.4f, FontStyle.Regular))
                     using (Brush tb = new SolidBrush(textMuted))
-                        g.DrawString(cap, tf, tb, new RectangleF(Pad + 32, cy, InnerW - 196, 32), MakeTrimFormat(StringAlignment.Near));
+                        g.DrawString(cap, tf, tb, new RectangleF(_pad + S(32), cy, _innerW - S(196), S(30)), MakeTrimFormat(StringAlignment.Near));
 
-                    int pw = 48;
-                    int gap = 5;
-                    int xEnd = Pad + InnerW - 12;
-                    Rectangle b60 = new Rectangle(xEnd - pw, cy + 3, pw, 26);
-                    Rectangle b30 = new Rectangle(b60.Left - gap - pw, cy + 3, pw, 26);
-                    Rectangle b15 = new Rectangle(b30.Left - gap - pw, cy + 3, pw, 26);
+                    int pw = S(46);
+                    int gap = S(5);
+                    int xEnd = _pad + _innerW - S(12);
+                    Rectangle b60 = new Rectangle(xEnd - pw, cy + S(2), pw, S(26));
+                    Rectangle b30 = new Rectangle(b60.Left - gap - pw, cy + S(2), pw, S(26));
+                    Rectangle b15 = new Rectangle(b30.Left - gap - pw, cy + S(2), pw, S(26));
                     DrawPillButton(g, b15, L.T("15m", "15 м"), "temp_15", pillFill, pillHover, pillPress, pillBorder, textPrimary, false);
                     DrawPillButton(g, b30, L.T("30m", "30 м"), "temp_30", pillFill, pillHover, pillPress, pillBorder, textPrimary, false);
                     DrawPillButton(g, b60, L.T("1h", "1 ч"), "temp_60", pillFill, pillHover, pillPress, pillBorder, textPrimary, false);
                 }
             }
 
-            // 6. Flat Windows 11 Quick Settings Footer bar (no boxy borders!)
+            // 6. Authentic Windows 11 Quick Settings Footer bar
             Rectangle footerRect = new Rectangle(0, _footerY, w, _footerH);
             using (Brush fb = new SolidBrush(footerFill))
                 g.FillRectangle(fb, footerRect);
@@ -1091,30 +1188,30 @@ namespace NetcrazeProfiles
             string[] fIds = new string[] { "ft_router", "ft_log", "ft_refresh", "ft_settings" };
             string[] fGlyphs = new string[] { FluentGlyphs.Globe, FluentGlyphs.History, FluentGlyphs.Refresh, FluentGlyphs.Settings };
             string[] fLabels = new string[] { L.T("Router", "Роутер"), L.T("Log", "Журнал"), L.T("Sync", "Обнов."), L.T("Setup", "Опции") };
-            int fw = (w - 20) / 4;
+            int fw = (w - S(16)) / 4;
             for (int i = 0; i < 4; i++)
             {
-                Rectangle fr = new Rectangle(10 + i * fw + 2, _footerY + 6, fw - 4, _footerH - 12);
+                Rectangle fr = new Rectangle(S(8) + i * fw + S(2), _footerY + S(6), fw - S(4), _footerH - S(12));
                 bool hov = _hoverId == fIds[i];
                 bool prs = _pressId == fIds[i];
                 if (hov || prs)
                 {
-                    using (GraphicsPath hp = ThemeHelper.CreateRoundedRect(fr, 7))
+                    using (GraphicsPath hp = ThemeHelper.CreateRoundedRect(fr, S(6)))
                     using (Brush hb = new SolidBrush(prs ? pillPress : pillHover))
                         g.FillPath(hb, hp);
                 }
                 if (ThemeHelper.HasIconFont)
                 {
-                    using (Font icf = ThemeHelper.MakeIconFont(9.5f))
+                    using (Font icf = MakeIconFontPx(12.5f))
                     using (Brush ib = new SolidBrush(hov ? textPrimary : textMuted))
-                        g.DrawString(fGlyphs[i], icf, ib, new RectangleF(fr.Left + 4, fr.Top, 22, fr.Height), MakeCenterFormat());
-                    using (Font lf = ThemeHelper.MakeFont(8.2f, FontStyle.Regular))
+                        g.DrawString(fGlyphs[i], icf, ib, new RectangleF(fr.Left + S(4), fr.Top, S(22), fr.Height), MakeCenterFormat());
+                    using (Font lf = MakeUiFont(11.3f, FontStyle.Regular))
                     using (Brush lb = new SolidBrush(hov ? textPrimary : textMuted))
-                        g.DrawString(fLabels[i], lf, lb, new RectangleF(fr.Left + 25, fr.Top, fr.Width - 27, fr.Height), MakeTrimFormat(StringAlignment.Near));
+                        g.DrawString(fLabels[i], lf, lb, new RectangleF(fr.Left + S(26), fr.Top, fr.Width - S(28), fr.Height), MakeTrimFormat(StringAlignment.Near));
                 }
                 else
                 {
-                    using (Font lf = ThemeHelper.MakeFont(8.2f, FontStyle.Regular))
+                    using (Font lf = MakeUiFont(11.3f, FontStyle.Regular))
                     using (Brush lb = new SolidBrush(hov ? textPrimary : textMuted))
                         g.DrawString(fLabels[i], lf, lb, fr, MakeCenterFormat());
                 }
@@ -1127,7 +1224,7 @@ namespace NetcrazeProfiles
             }
         }
 
-        private void DrawGlassCard(Graphics g, Rectangle r, int radius, Color fill, Color border)
+        private void DrawElevatedGlassCard(Graphics g, Rectangle r, int radius, Color fill, Color topBorder, Color border)
         {
             using (GraphicsPath p = ThemeHelper.CreateRoundedRect(r, radius))
             using (Brush bg = new SolidBrush(fill))
@@ -1136,6 +1233,8 @@ namespace NetcrazeProfiles
                 g.FillPath(bg, p);
                 g.DrawPath(bp, p);
             }
+            using (Pen tp = new Pen(topBorder, 1f))
+                g.DrawLine(tp, r.Left + radius, r.Top, r.Right - radius, r.Top);
         }
 
         private void DrawPillButton(Graphics g, Rectangle r, string text, string hitId, Color fill, Color hover, Color press, Color border, Color textCol, bool bold)
@@ -1143,14 +1242,14 @@ namespace NetcrazeProfiles
             bool hov = _hoverId == hitId;
             bool prs = _pressId == hitId;
             Color bg = prs ? press : (hov ? hover : fill);
-            using (GraphicsPath p = ThemeHelper.CreateRoundedRect(r, 6))
+            using (GraphicsPath p = ThemeHelper.CreateRoundedRect(r, S(5)))
             using (Brush b = new SolidBrush(bg))
             using (Pen bp = new Pen(border, 1f))
             {
                 g.FillPath(b, p);
                 g.DrawPath(bp, p);
             }
-            using (Font f = ThemeHelper.MakeFont(7.9f, bold ? FontStyle.Bold : FontStyle.Regular))
+            using (Font f = MakeUiFont(11.0f, bold ? FontStyle.Bold : FontStyle.Regular))
             using (Brush tb = new SolidBrush(textCol))
                 g.DrawString(text, f, tb, r, MakeCenterFormat());
         }
@@ -1161,60 +1260,58 @@ namespace NetcrazeProfiles
             {
                 if (isOn)
                 {
-                    using (Brush fb = new SolidBrush(_p.Accent))
+                    using (Brush fb = new SolidBrush(_accentFill))
                         g.FillPath(fb, tp);
                 }
                 else
                 {
-                    using (Pen bp = new Pen(dark ? Color.FromArgb(145, 255, 255, 255) : Color.FromArgb(130, 0, 0, 0), 1.2f))
+                    using (Pen bp = new Pen(dark ? Color.FromArgb(145, 255, 255, 255) : Color.FromArgb(130, 0, 0, 0), Math.Max(1f, 1.15f * _s)))
                         g.DrawPath(bp, tp);
                 }
             }
-            int d = 12;
-            int tx = isOn ? (track.Right - d - 4) : (track.Left + 4);
-            int ty = track.Top + (track.Height - d) / 2;
-            Color thumb = isOn ? _p.AccentText : (dark ? Color.FromArgb(208, 208, 208) : Color.FromArgb(92, 92, 92));
+            int d = S(12);
+            int pad = (track.Height - d) / 2;
+            int tx = isOn ? (track.Right - d - pad) : (track.Left + pad);
+            int ty = track.Top + pad;
+            Color thumb = isOn ? _accentFg : (dark ? Color.FromArgb(208, 208, 208) : Color.FromArgb(92, 92, 92));
             using (Brush tb = new SolidBrush(thumb))
                 g.FillEllipse(tb, tx, ty, d, d);
         }
 
-        private static void DrawRoundedBadge(Graphics g, Rectangle br, Color badgeColor, string badge, int radius)
+        private void DrawSoftPolicyEmblem(Graphics g, Rectangle br, Color policyColor, string badge, int radius, bool dark)
         {
-            Color bottom = ThemeHelper.Blend(badgeColor, Color.Black, 0.22);
+            Color fill = Color.FromArgb(dark ? 54 : 36, policyColor.R, policyColor.G, policyColor.B);
+            Color rim = Color.FromArgb(dark ? 96 : 64, policyColor.R, policyColor.G, policyColor.B);
+            Color fg = dark ? ThemeHelper.Blend(policyColor, Color.White, 0.42) : policyColor;
             using (GraphicsPath bp = ThemeHelper.CreateRoundedRect(br, radius))
-            using (LinearGradientBrush bbg = new LinearGradientBrush(br, badgeColor, bottom, LinearGradientMode.ForwardDiagonal))
+            using (Brush bg = new SolidBrush(fill))
+            using (Pen rp = new Pen(rim, 1f))
             {
-                g.FillPath(bbg, bp);
+                g.FillPath(bg, bp);
+                g.DrawPath(rp, bp);
             }
-            float bfs = (badge != null && badge.Length > 1) ? 10.5f : 13.0f;
-            using (Font bf = new Font(ThemeHelper.DisplayFontName, bfs, FontStyle.Bold, GraphicsUnit.Pixel))
-            using (Brush btb = new SolidBrush(Color.White))
-            {
+            float bfs = (badge != null && badge.Length > 1) ? 11.5f : 14.5f;
+            using (Font bf = MakeDisplayFontPx(bfs, FontStyle.Bold))
+            using (Brush btb = new SolidBrush(fg))
                 g.DrawString(string.IsNullOrEmpty(badge) ? "?" : badge.ToUpperInvariant(), bf, btb, new RectangleF(br.X, br.Y + 0.5f, br.Width, br.Height), MakeCenterFormat());
-            }
         }
 
         private void DrawSparkline(Graphics g, Rectangle card, Color textMuted, Color dividerCol)
         {
-            Color rxCol = Color.FromArgb(52, 211, 153);
-            Color txCol = Color.FromArgb(96, 165, 250);
-            if (!_p.IsDark)
-            {
-                rxCol = Color.FromArgb(5, 150, 105);
-                txCol = Color.FromArgb(37, 99, 235);
-            }
+            Color rxCol = _p.IsDark ? Color.FromArgb(52, 211, 153) : Color.FromArgb(5, 150, 105);
+            Color txCol = _p.IsDark ? Color.FromArgb(96, 165, 250) : Color.FromArgb(37, 99, 235);
 
             string rxText = _hasSpeed ? ("↓ " + SpeedTracker.FormatSpeed(_rxRate)) : "↓ —";
             string txText = _hasSpeed ? ("↑ " + SpeedTracker.FormatSpeed(_txRate)) : "↑ —";
-            using (Font bold = ThemeHelper.MakeFont(8.1f, FontStyle.Bold))
+            using (Font bold = MakeUiFont(11.3f, FontStyle.Bold))
             {
                 using (Brush br = new SolidBrush(rxCol))
-                    g.DrawString(rxText, bold, br, new RectangleF(card.Left + 12, card.Top + 6, card.Width / 2 - 12, 16), MakeTrimFormat(StringAlignment.Near));
+                    g.DrawString(rxText, bold, br, new RectangleF(card.Left + S(12), card.Top + S(6), card.Width / 2 - S(12), S(16)), MakeTrimFormat(StringAlignment.Near));
                 using (Brush bt = new SolidBrush(txCol))
-                    g.DrawString(txText, bold, bt, new RectangleF(card.Left + card.Width / 2, card.Top + 6, card.Width / 2 - 12, 16), MakeTrimFormat(StringAlignment.Far));
+                    g.DrawString(txText, bold, bt, new RectangleF(card.Left + card.Width / 2, card.Top + S(6), card.Width / 2 - S(12), S(16)), MakeTrimFormat(StringAlignment.Far));
             }
 
-            Rectangle chart = new Rectangle(card.Left + 12, card.Top + 26, card.Width - 24, Math.Max(16, card.Height - 34));
+            Rectangle chart = new Rectangle(card.Left + S(12), card.Top + S(26), card.Width - S(24), Math.Max(S(14), card.Height - S(34)));
             using (Pen grid = new Pen(dividerCol, 1f))
             {
                 grid.DashStyle = DashStyle.Dot;
@@ -1225,7 +1322,7 @@ namespace NetcrazeProfiles
             int count = Math.Max(_rxHistory != null ? _rxHistory.Count : 0, _txHistory != null ? _txHistory.Count : 0);
             if (count < 2)
             {
-                using (Font f = ThemeHelper.MakeFont(7.9f, FontStyle.Regular))
+                using (Font f = MakeUiFont(11.0f, FontStyle.Regular))
                 using (Brush bm = new SolidBrush(textMuted))
                     g.DrawString(L.T("collecting samples...", "сбор статистики..."), f, bm, chart, MakeCenterFormat());
                 return;
@@ -1236,11 +1333,11 @@ namespace NetcrazeProfiles
             if (_txHistory != null) for (int i = 0; i < _txHistory.Count; i++) if (_txHistory[i] > maxVal) maxVal = _txHistory[i];
             maxVal *= 1.15;
 
-            DrawSparkSeries(g, chart, _txHistory, maxVal, txCol, 34);
-            DrawSparkSeries(g, chart, _rxHistory, maxVal, rxCol, 52);
+            DrawSparkSeries(g, chart, _txHistory, maxVal, txCol, 30, SF(1.6f));
+            DrawSparkSeries(g, chart, _rxHistory, maxVal, rxCol, 48, SF(1.6f));
         }
 
-        private static void DrawSparkSeries(Graphics g, Rectangle chart, List<double> values, double maxVal, Color color, int fillAlpha)
+        private static void DrawSparkSeries(Graphics g, Rectangle chart, List<double> values, double maxVal, Color color, int fillAlpha, float penWidth)
         {
             if (values == null || values.Count < 2) return;
             PointF[] pts = new PointF[values.Count];
@@ -1267,7 +1364,7 @@ namespace NetcrazeProfiles
                     g.FillPath(fb, area);
                 }
             }
-            using (Pen lp = new Pen(color, 1.7f))
+            using (Pen lp = new Pen(color, Math.Max(1.2f, penWidth)))
             {
                 lp.LineJoin = LineJoin.Round;
                 lp.StartCap = LineCap.Round;
@@ -1410,6 +1507,7 @@ namespace NetcrazeProfiles
         protected override void OnHandleCreated(EventArgs e)
         {
             base.OnHandleCreated(e);
+            FluentNative.ScaleFormForDpi(this);
             ThemeHelper.ApplyWindowChrome(Handle, _p.IsDark, false);
         }
 
@@ -1600,6 +1698,7 @@ namespace NetcrazeProfiles
         protected override void OnHandleCreated(EventArgs e)
         {
             base.OnHandleCreated(e);
+            FluentNative.ScaleFormForDpi(this);
             ThemeHelper.ApplyWindowChrome(Handle, _p.IsDark, false);
         }
 
@@ -1807,6 +1906,7 @@ namespace NetcrazeProfiles
         protected override void OnHandleCreated(EventArgs e)
         {
             base.OnHandleCreated(e);
+            FluentNative.ScaleFormForDpi(this);
             ThemeHelper.ApplyWindowChrome(Handle, _p.IsDark, false);
         }
 
