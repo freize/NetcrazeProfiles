@@ -154,12 +154,19 @@ namespace NetcrazeProfiles
             if (form == null || form.IsDisposed) return;
             float s = GetDpiScale(form.IsHandleCreated ? form.Handle : IntPtr.Zero);
             if (s <= 1.02f) return;
+            bool borderless = form.FormBorderStyle == FormBorderStyle.None;
             form.SuspendLayout();
             try
             {
-                Size newClient = new Size((int)Math.Round(form.ClientSize.Width * s), (int)Math.Round(form.ClientSize.Height * s));
+                // Inside OnHandleCreated, WinForms has not yet stripped the phantom caption/border
+                // from ClientSize on borderless forms, so read/write Size directly when borderless.
+                Size baseSize = borderless ? form.Size : form.ClientSize;
+                Size newSize = new Size((int)Math.Round(baseSize.Width * s), (int)Math.Round(baseSize.Height * s));
                 ScaleChildren(form, s);
-                form.ClientSize = newClient;
+                if (borderless)
+                    form.Size = newSize;
+                else
+                    form.ClientSize = newSize;
             }
             finally
             {
