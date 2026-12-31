@@ -805,14 +805,9 @@ namespace NetcrazeProfiles
             bool dark = _p.IsDark;
             if (acrylic)
             {
-                // Balanced tint lets Windows 11 DWM DWMSBT_TRANSIENTWINDOW Acrylic blur shine through
-                // while keeping text crisp and readable even over bright white/neon windows.
-                Color baseTint = dark
-                    ? Color.FromArgb(124, 24, 24, 26)
-                    : Color.FromArgb(128, 246, 246, 248);
+                // Transparent client area lets SetWindowCompositionAttribute smoky Acrylic blur shine cleanly
+                // without any milky grey overlay wash!
                 g.Clear(Color.Transparent);
-                using (Brush tb = new SolidBrush(baseTint))
-                    g.FillRectangle(tb, 0, 0, w, h);
             }
             else
             {

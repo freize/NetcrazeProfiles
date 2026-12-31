@@ -260,6 +260,26 @@ namespace NetcrazeProfiles
         public const int HTCAPTION = 0x2;
         public const int SRCCOPY = 0x00CC0020;
 
+        [StructLayout(LayoutKind.Sequential)]
+        private struct AccentPolicy
+        {
+            public int AccentState;
+            public int AccentFlags;
+            public int GradientColor;
+            public int AnimationId;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct WindowCompositionAttributeData
+        {
+            public int Attribute;
+            public IntPtr Data;
+            public int SizeOfData;
+        }
+
+        [DllImport("user32.dll")]
+        private static extern int SetWindowCompositionAttribute(IntPtr hwnd, ref WindowCompositionAttributeData data);
+
         public static bool TryEnableAcrylic(IntPtr hwnd, bool isDark)
         {
             if (hwnd == IntPtr.Zero) return false;
@@ -272,14 +292,47 @@ namespace NetcrazeProfiles
                 DwmSetWindowAttribute(hwnd, 33, ref round, 4);
 
                 int borderCol = isDark
-                    ? (84 | (84 << 8) | (88 << 16))
+                    ? (72 | (72 << 8) | (76 << 16))
                     : (204 | (204 << 8) | (204 << 16));
                 DwmSetWindowAttribute(hwnd, 34, ref borderCol, 4); // DWMWA_BORDER_COLOR
 
+                // Use SetWindowCompositionAttribute ACCENT_ENABLE_ACRYLICBLURBEHIND (4)
+                // Unlike DWMWA_SYSTEMBACKDROP_TYPE=3, this gives genuine deep smoky frosted blur
+                // without the milky #545454 unfocused wash over dark apps!
+                int abgr = isDark
+                    ? ((132 << 24) | (20 << 16) | (18 << 8) | 18)   // smoky dark #84121214
+                    : ((178 << 24) | (244 << 16) | (242 << 8) | 242); // frosted light #B2F2F2F4
+                AccentPolicy accent = new AccentPolicy
+                {
+                    AccentState = 4, // ACCENT_ENABLE_ACRYLICBLURBEHIND
+                    AccentFlags = 2,
+                    GradientColor = abgr,
+                    AnimationId = 0
+                };
+                int sz = Marshal.SizeOf(typeof(AccentPolicy));
+                IntPtr ptr = Marshal.AllocHGlobal(sz);
+                try
+                {
+                    Marshal.StructureToPtr(accent, ptr, false);
+                    WindowCompositionAttributeData wcad = new WindowCompositionAttributeData
+                    {
+                        Attribute = 19, // WCA_ACCENT_POLICY
+                        Data = ptr,
+                        SizeOfData = sz
+                    };
+                    int res = SetWindowCompositionAttribute(hwnd, ref wcad);
+                    if (res != 0) return true;
+                }
+                finally
+                {
+                    Marshal.FreeHGlobal(ptr);
+                }
+
+                // Fallback for older/restricted builds
                 MARGINS m = new MARGINS { Left = -1, Right = -1, Top = -1, Bottom = -1 };
                 int hrExt = DwmExtendFrameIntoClientArea(hwnd, ref m);
-                int acrylic = 3; // DWMSBT_TRANSIENTWINDOW
-                int hrBack = DwmSetWindowAttribute(hwnd, 38, ref acrylic, 4);
+                int fallbackAcrylic = 3;
+                int hrBack = DwmSetWindowAttribute(hwnd, 38, ref fallbackAcrylic, 4);
                 return hrExt == 0 && hrBack == 0;
             }
             catch
@@ -968,12 +1021,8 @@ namespace NetcrazeProfiles
             bool dark = _p.IsDark;
             if (acrylic)
             {
-                Color baseTint = dark
-                    ? Color.FromArgb(124, 24, 24, 26)
-                    : Color.FromArgb(128, 246, 246, 248);
+                // Transparent client area lets SetWindowCompositionAttribute smoky Acrylic blur shine cleanly
                 g.Clear(Color.Transparent);
-                using (Brush tb = new SolidBrush(baseTint))
-                    g.FillRectangle(tb, 0, 0, w, h);
             }
             else
             {
