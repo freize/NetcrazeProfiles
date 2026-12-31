@@ -364,7 +364,9 @@ namespace NetcrazeProfiles
             _timer.Tick += async (s, e) => await OnTickAsync();
             _timer.Start();
 
-            EventLog.Add(LogLevel.Info, L.T("Netcraze Profiles started (v1.4.0).", "Netcraze Profiles запущено (v1.4.0)."));
+            Version appVer = UpdateChecker.GetCurrentVersion();
+            string verText = appVer.Major + "." + appVer.Minor + "." + Math.Max(0, appVer.Build);
+            EventLog.Add(LogLevel.Info, L.T("Netcraze Profiles started (v" + verText + ").", "Netcraze Profiles запущено (v" + verText + ")."));
 
             if (!IsConfigured())
             {

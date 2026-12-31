@@ -3,10 +3,30 @@ name: Build & Release
 on:
   workflow_dispatch:
     inputs:
-      tag:
-        description: "Release tag (e.g. v1.4.0). Leave empty to only build and upload artifacts."
+      publish_release:
+        description: "Publish GitHub Release (creates/updates tag and attaches binaries)"
+        required: false
+        default: true
+        type: boolean
+      bump:
+        description: "Auto-bump VERSION (used when explicit version is empty)"
+        required: false
+        default: none
+        type: choice
+        options:
+          - none
+          - patch
+          - minor
+          - major
+      version:
+        description: "Explicit version or tag (e.g. 1.4.0 or v1.4.0). Leave empty to use VERSION + bump."
         required: false
         type: string
+      prerelease:
+        description: "Mark GitHub Release as prerelease (auto-enabled for tags with '-')"
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: write
@@ -21,43 +41,93 @@ jobs:
       - name: Resolve version
         shell: pwsh
         env:
-          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_PUBLISH: ${{ inputs.publish_release }}
+          INPUT_BUMP: ${{ inputs.bump }}
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_PRE: ${{ inputs.prerelease }}
           REF_NAME: ${{ github.ref_name }}
           REF: ${{ github.ref }}
         run: |
-          $rawTag = if ($env:INPUT_TAG) { $env:INPUT_TAG.Trim() } elseif ($env:REF -like 'refs/tags/v*') { $env:REF_NAME } else { "" }
-          if ($rawTag -and $rawTag -notmatch '^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$') {
-            throw "Invalid release tag format: $rawTag (expected vX.Y.Z or vX.Y.Z-prerelease)"
+          $baseVer = ""
+          if (Test-Path "VERSION") {
+            $baseVer = (Get-Content "VERSION" -Raw).Trim()
           }
-
-          $ver = ""
-          if ($rawTag -match '^v([0-9]+\.[0-9]+\.[0-9]+)') {
-            $ver = $Matches[1]
-          } else {
+          if (-not $baseVer -or $baseVer -notmatch '^[0-9]+\.[0-9]+\.[0-9]+$') {
             $src = Get-Content "NetcrazeProfiles.cs" -Raw
             if ($src -match '\[assembly:\s*AssemblyVersion\("([0-9]+\.[0-9]+\.[0-9]+)') {
-              $ver = $Matches[1]
+              $baseVer = $Matches[1]
             } else {
-              $ver = "1.4.0"
+              $baseVer = "1.4.0"
             }
           }
 
-          $isPre = ($rawTag -match '-')
-          "RELEASE_TAG=$rawTag" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          "APP_VERSION=$ver" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          "IS_PRERELEASE=$isPre" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          Write-Host "Resolved APP_VERSION=$ver RELEASE_TAG='$rawTag' IS_PRERELEASE=$isPre"
+          $publish = ($env:INPUT_PUBLISH -ne 'false')
+          $raw = if ($env:INPUT_VERSION) { $env:INPUT_VERSION.Trim() } else { "" }
+          if (-not $raw -and $env:REF -like 'refs/tags/v*') {
+            $raw = $env:REF_NAME
+          }
 
-      - name: Sync AssemblyVersion with release tag
-        if: env.RELEASE_TAG != ''
+          $tag = ""
+          $ver = $baseVer
+          if ($raw) {
+            if ($raw -notmatch '^v?([0-9]+\.[0-9]+\.[0-9]+)([.-][0-9A-Za-z.-]+)?$') {
+              throw "Invalid version/tag format: '$raw' (expected 1.4.0, v1.4.0, or v1.4.0-beta.1)"
+            }
+            $ver = $Matches[1]
+            $tag = if ($raw.StartsWith('v')) { $raw } else { "v$raw" }
+          } else {
+            $parts = $baseVer.Split('.') | ForEach-Object { [int]$_ }
+            switch ($env:INPUT_BUMP) {
+              'patch' { $parts[2]++ }
+              'minor' { $parts[1]++; $parts[2] = 0 }
+              'major' { $parts[0]++; $parts[1] = 0; $parts[2] = 0 }
+              default { }
+            }
+            $ver = "$($parts[0]).$($parts[1]).$($parts[2])"
+            $tag = "v$ver"
+          }
+
+          $isPre = ($env:INPUT_PRE -eq 'true') -or ($tag -match '-')
+          $changed = ($ver -ne $baseVer)
+
+          "BASE_VERSION=$baseVer" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "APP_VERSION=$ver" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "RELEASE_TAG=$tag" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "PUBLISH_RELEASE=$($publish.ToString().ToLowerInvariant())" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "IS_PRERELEASE=$($isPre.ToString().ToLowerInvariant())" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "VERSION_CHANGED=$($changed.ToString().ToLowerInvariant())" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "TARGET_SHA=$env:GITHUB_SHA" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+          Write-Host "Resolved BASE_VERSION=$baseVer APP_VERSION=$ver RELEASE_TAG=$tag PUBLISH_RELEASE=$publish IS_PRERELEASE=$isPre VERSION_CHANGED=$changed"
+
+      - name: Sync version files
         shell: pwsh
         run: |
-          $ver4 = "$env:APP_VERSION.0"
+          $ver = $env:APP_VERSION
+          $ver4 = "$ver.0"
+
+          $curFileVer = if (Test-Path "VERSION") { (Get-Content "VERSION" -Raw).Trim() } else { "" }
+          if ($curFileVer -ne $ver) {
+            "$ver`n" | Set-Content -Path "VERSION" -Encoding UTF8 -NoNewline
+          }
+
           $src = Get-Content "NetcrazeProfiles.cs" -Raw -Encoding UTF8
-          $src = [regex]::Replace($src, '\[assembly:\s*AssemblyVersion\("[^"]+"\)\]', "[assembly: AssemblyVersion(`"$ver4`")]")
-          $src = [regex]::Replace($src, '\[assembly:\s*AssemblyFileVersion\("[^"]+"\)\]', "[assembly: AssemblyFileVersion(`"$ver4`")]")
-          Set-Content "NetcrazeProfiles.cs" -Value $src -Encoding UTF8 -NoNewline
-          Write-Host "Synced AssemblyVersion/AssemblyFileVersion to $ver4"
+          $srcNew = [regex]::Replace($src, '\[assembly:\s*AssemblyVersion\("[^"]+"\)\]', "[assembly: AssemblyVersion(`"$ver4`")]")
+          $srcNew = [regex]::Replace($srcNew, '\[assembly:\s*AssemblyFileVersion\("[^"]+"\)\]', "[assembly: AssemblyFileVersion(`"$ver4`")]")
+          if ($srcNew -ne $src) {
+            Set-Content "NetcrazeProfiles.cs" -Value $srcNew -Encoding UTF8 -NoNewline
+          }
+
+          $issPath = "installer\NetcrazeProfiles.iss"
+          if (Test-Path $issPath) {
+            $iss = [System.IO.File]::ReadAllText((Resolve-Path $issPath).Path, [System.Text.Encoding]::UTF8)
+            $issNew = [regex]::Replace($iss, '#define\s+MyAppVersion\s+"[^"]+"', "#define MyAppVersion `"$ver`"")
+            if ($issNew -ne $iss) {
+              [System.IO.File]::WriteAllText((Resolve-Path $issPath).Path, $issNew, [System.Text.UTF8Encoding]::new($true))
+            }
+          }
+
+          Write-Host "Synced VERSION, AssemblyVersion/AssemblyFileVersion ($ver4), and MyAppVersion ($ver)"
 
       - name: Build NetcrazeProfiles.exe
         shell: cmd
@@ -141,7 +211,7 @@ jobs:
         shell: pwsh
         run: |
           $lines = @(
-            "### Netcraze Profiles v$env:APP_VERSION",
+            "### Netcraze Profiles $env:RELEASE_TAG",
             "",
             "| File | Size | SHA-256 |",
             "| :--- | ---: | :--- |"
@@ -170,13 +240,40 @@ jobs:
             NetcrazeProfiles-Setup.exe
             NetcrazeProfiles-Setup.exe.sha256
 
+      - name: Commit bumped version to branch
+        if: env.PUBLISH_RELEASE == 'true' && env.VERSION_CHANGED == 'true' && env.IS_PRERELEASE != 'true' && github.ref_type == 'branch'
+        shell: pwsh
+        run: |
+          $diff = git status --porcelain VERSION NetcrazeProfiles.cs installer/NetcrazeProfiles.iss
+          if (-not $diff) {
+            Write-Host "No version file changes to commit."
+            exit 0
+          }
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add VERSION NetcrazeProfiles.cs installer/NetcrazeProfiles.iss
+          git commit -m "chore(release): $env:RELEASE_TAG"
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host "::warning::Could not commit version bump; continuing release from $env:GITHUB_SHA"
+            exit 0
+          }
+          git push origin "HEAD:${{ github.ref_name }}"
+          if ($LASTEXITCODE -eq 0) {
+            $newSha = (git rev-parse HEAD).Trim()
+            "TARGET_SHA=$newSha" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+            Write-Host "Pushed version bump commit $newSha to ${{ github.ref_name }}"
+          } else {
+            Write-Host "::warning::Could not push version bump commit (branch protection?); continuing release from $env:GITHUB_SHA"
+          }
+
       - name: Publish GitHub Release
-        if: env.RELEASE_TAG != ''
+        if: env.PUBLISH_RELEASE == 'true'
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $tag = $env:RELEASE_TAG
+          $targetSha = if ($env:TARGET_SHA) { $env:TARGET_SHA } else { $env:GITHUB_SHA }
           $assets = @(
             "NetcrazeProfiles.exe",
             "NetcrazeProfiles.exe.sha256",
@@ -188,10 +285,15 @@ jobs:
             gh release upload $tag @assets --clobber
             if ($LASTEXITCODE -ne 0) { throw "gh release upload failed with exit code $LASTEXITCODE" }
           } else {
-            $extra = @()
-            if ($env:IS_PRERELEASE -eq 'True') { $extra += '--prerelease' }
+            $extra = @('--target', $targetSha)
+            if ($env:IS_PRERELEASE -eq 'true') { $extra += '--prerelease' }
             gh release create $tag @assets `
               --title "Netcraze Profiles $tag" `
               --generate-notes @extra
             if ($LASTEXITCODE -ne 0) { throw "gh release create failed with exit code $LASTEXITCODE" }
+          }
+          $url = "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/releases/tag/$tag"
+          Write-Host "Published release: $url"
+          if ($env:GITHUB_STEP_SUMMARY) {
+            "`nRelease published: [$tag]($url)" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
           }
