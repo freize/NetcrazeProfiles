@@ -4,13 +4,18 @@ Lightweight Windows system tray utility (C# / WinForms, ~75 KB, zero external de
 
 ## Features
 
-- **Windows 11 Quick Flyout (left-click)** — sleek rounded card above the taskbar with custom policy tiles, active WAN IP copy button, auto-switch toggle/pause, and quick actions (Router UI, Event Log, Refresh, Settings). Right-click opens the full classic menu.
-- **Native Windows 11 look & feel** — automatically adapts to your Windows **Light / Dark theme** and **Accent Color**, with DWM dark title bar, rounded corners, custom dropdown/stepper controls, and embedded multi-size app icon.
+- **Windows 11 Fluent UI** — adapts to your Windows **Light / Dark theme** and **Accent Color**, with DWM caption/border/text colors, rounded corners, Mica/Acrylic backdrop (Windows 11, gracefully ignored on Windows 10), Fluent pill toggle switches, custom dropdown/stepper controls, and modern vector tray menus.
+- **Windows 11 Quick Flyout (left-click)** — sleek rounded card above the taskbar with live **ping badge**, **multi-WAN provider status** (with click-to-copy IP), **live speed (`↓ / ↑`) + sparkline chart**, custom policy tiles, auto-switch toggle/pause, **timed switch (`15m / 30m / 1h`)**, and quick actions (Router UI, Event Log, Refresh, Settings). Right-click opens the full classic menu.
+- **Live speed, ping & WAN alerts/failover** — tracks real-time interface byte counters (`/rci/show/interface/stat`), async ping latency (`1.1.1.1` by default, configurable), Windows notifications on WAN up/down transitions, and optional automatic failover policy when the primary WAN drops.
+- **Timed policy switch** — temporarily switch to another policy for `15 min`, `30 min`, or `1 hour` with automatic revert (and one-click cancel).
+- **Time & day schedule** — define automatic `HH:mm–HH:mm` rules with day-of-week pills (including overnight ranges like `23:00–07:00`).
+- **Wake-on-LAN (`WoL`)** — wake offline LAN devices right from the tray menu via UDP magic packet + router `/rci/ip/hotspot/wake`.
+- **Home Network Mode (for laptops)** — remembers your home default gateway and silently pauses polling (`Away (paused)`) with zero error spam when you leave home.
+- **Export / Import Settings (no secrets)** — save/restore policies, icons, auto-rules, schedules, pinned devices, hotkeys, and preferences as JSON while excluding tokens and passwords.
 - **Custom icons & colors per policy** — assign any badge letter (1–2 chars) and color swatch to every policy including `Default`.
 - **Global hotkeys** — toggle between your primary policy and `Default` (or cycle through all policies) from any app (`Ctrl+Alt+P` by default, configurable in Settings).
 - **Flexible auto-switch rules** — define custom `process → policy` rules in addition to the P2P/torrent → `Default` list, with one-click **Pause 30m / 1h** override.
 - **Pinned LAN devices** — pin favorite devices (TV, console, phone) to the top level of the tray menu while keeping all others under **Other devices**.
-- **WAN status & quick router actions** — view active WAN interface & IP, copy IP, open the router web UI, or save router configuration (`system configuration save`) on demand.
 - **Event Log & GitHub Update Checker** — built-in live log viewer (never logs tokens/passwords) and daily/manual update check against GitHub Releases.
 - **English & Russian UI** — English by default, switchable anytime to **Русский** or **Auto (Windows)** right from the tray menu or Settings.
 - **Encrypted local storage** — Access Token (`X-NDMA-TKN`) and password are encrypted with **Windows DPAPI** (`%APPDATA%\NetcrazeProfiles\config.json`).

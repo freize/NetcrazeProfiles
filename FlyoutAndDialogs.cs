@@ -134,7 +134,17 @@ namespace NetcrazeProfiles
         private readonly bool _autoSwitched;
         private readonly string _matchedProc;
         private readonly DateTime _pauseUntilUtc;
+        private readonly DateTime _tempSwitchUntilUtc;
+        private readonly string _tempSwitchLabel;
+        private readonly int _pingMs;
+        private readonly bool _awayMode;
+        private readonly List<double> _rxHistory;
+        private readonly List<double> _txHistory;
+        private readonly double _rxRate;
+        private readonly double _txRate;
+        private readonly bool _hasSpeed;
         private readonly Func<string, string, Task> _onSelectPolicy;
+        private readonly Action<int> _onTempSwitchMinutes;
         private readonly Action _onToggleAuto;
         private readonly Action<int> _onPauseMinutes;
         private readonly Action _onOpenRouter;
@@ -149,10 +159,16 @@ namespace NetcrazeProfiles
             List<WanInfo> wans,
             bool statusOk,
             bool authPaused,
+            bool awayMode,
             bool autoSwitched,
             string matchedProc,
             DateTime pauseUntilUtc,
+            DateTime tempSwitchUntilUtc,
+            string tempSwitchLabel,
+            int pingMs,
+            SpeedTracker speedTracker,
             Func<string, string, Task> onSelectPolicy,
+            Action<int> onTempSwitchMinutes,
             Action onToggleAuto,
             Action<int> onPauseMinutes,
             Action onOpenRouter,
@@ -166,10 +182,23 @@ namespace NetcrazeProfiles
             _wans = wans ?? new List<WanInfo>();
             _statusOk = statusOk;
             _authPaused = authPaused;
+            _awayMode = awayMode;
             _autoSwitched = autoSwitched;
             _matchedProc = matchedProc ?? "";
             _pauseUntilUtc = pauseUntilUtc;
+            _tempSwitchUntilUtc = tempSwitchUntilUtc;
+            _tempSwitchLabel = tempSwitchLabel ?? "";
+            _pingMs = pingMs;
+            if (speedTracker != null)
+            {
+                _rxHistory = new List<double>(speedTracker.RxHistory);
+                _txHistory = new List<double>(speedTracker.TxHistory);
+                _rxRate = speedTracker.RxRate;
+                _txRate = speedTracker.TxRate;
+                _hasSpeed = speedTracker.HasSpeed;
+            }
             _onSelectPolicy = onSelectPolicy;
+            _onTempSwitchMinutes = onTempSwitchMinutes;
             _onToggleAuto = onToggleAuto;
             _onPauseMinutes = onPauseMinutes;
             _onOpenRouter = onOpenRouter;
@@ -200,7 +229,7 @@ namespace NetcrazeProfiles
         protected override void OnHandleCreated(EventArgs e)
         {
             base.OnHandleCreated(e);
-            ThemeHelper.ApplyWindowChrome(Handle, _p.IsDark);
+            ThemeHelper.ApplyWindowChrome(Handle, _p.IsDark, true);
         }
 
         protected override void OnPaint(PaintEventArgs e)
@@ -244,20 +273,56 @@ namespace NetcrazeProfiles
             string devName = string.IsNullOrWhiteSpace(_cfg.TargetName) ? _cfg.TargetMac : _cfg.TargetName;
             if (string.IsNullOrWhiteSpace(devName)) devName = "Netcraze Profiles";
 
+            int pingPillW = 76;
             Label lblTitle = new Label
             {
                 Text = devName,
                 Left = pad + 44,
                 Top = y,
-                Width = innerW - 44,
+                Width = innerW - 44 - pingPillW - 4,
                 Height = 20,
                 Font = new Font("Segoe UI", 10.5f, FontStyle.Bold),
-                ForeColor = _p.Text
+                ForeColor = _p.Text,
+                AutoEllipsis = true
             };
             Controls.Add(lblTitle);
 
+            // Ping latency badge
+            if (_pingMs != int.MinValue && !_awayMode)
+            {
+                Color pCol = PingMonitor.LatencyColor(_pingMs, _p.MutedText);
+                string pTxt = PingMonitor.Format(_pingMs);
+                Panel pingBadge = new Panel
+                {
+                    Left = formW - pad - pingPillW,
+                    Top = y + 1,
+                    Width = pingPillW,
+                    Height = 20,
+                    BackColor = Color.Transparent
+                };
+                pingBadge.Paint += (s, e) =>
+                {
+                    Graphics g = e.Graphics;
+                    g.SmoothingMode = SmoothingMode.AntiAlias;
+                    Rectangle r = new Rectangle(0, 0, pingBadge.Width - 1, pingBadge.Height - 1);
+                    using (GraphicsPath bp = ThemeHelper.CreateRoundedRect(r, 9))
+                    using (Brush bg = new SolidBrush(ThemeHelper.Blend(_p.Surface, pCol, 0.20)))
+                    using (Pen pen = new Pen(Color.FromArgb(130, pCol.R, pCol.G, pCol.B), 1f))
+                    {
+                        g.FillPath(bg, bp);
+                        g.DrawPath(pen, bp);
+                    }
+                    using (Font pf = new Font("Segoe UI", 7.6f, FontStyle.Bold))
+                    {
+                        TextRenderer.DrawText(g, pTxt, pf, r, pCol, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+                    }
+                };
+                Controls.Add(pingBadge);
+            }
+
             string statusText;
-            if (!_statusOk) statusText = _authPaused ? L.AuthPaused : L.Disconnected;
+            if (_awayMode) statusText = L.T("Away (paused)", "Вне дома (пауза)");
+            else if (!_statusOk) statusText = _authPaused ? L.AuthPaused : L.Disconnected;
             else if (_autoSwitched && !string.IsNullOrEmpty(_matchedProc)) statusText = curLabel + " (" + L.AutoLabel + ": " + _matchedProc + ")";
             else statusText = curLabel;
 
@@ -269,7 +334,8 @@ namespace NetcrazeProfiles
                 Width = innerW - 44,
                 Height = 18,
                 Font = new Font("Segoe UI", 8.5f),
-                ForeColor = _p.MutedText
+                ForeColor = _p.MutedText,
+                AutoEllipsis = true
             };
             Controls.Add(lblSub);
             y += 46;
@@ -387,7 +453,21 @@ namespace NetcrazeProfiles
                     }
                 }
                 Controls.Add(wanCard);
-                y += cardH + 10;
+                y += cardH + 8;
+            }
+
+            // Live speed sparkline card
+            if (!_awayMode && (_hasSpeed || _statusOk))
+            {
+                SparklineControl spark = new SparklineControl(_p, _rxHistory, _txHistory, _rxRate, _txRate, _hasSpeed)
+                {
+                    Left = pad,
+                    Top = y,
+                    Width = innerW,
+                    Height = 62
+                };
+                Controls.Add(spark);
+                y += 70;
             }
 
             // Policy tiles grid (2 columns)
@@ -518,7 +598,75 @@ namespace NetcrazeProfiles
                 btnP60.Click += (s, e) => { Close(); if (_onPauseMinutes != null) _onPauseMinutes(60); };
                 Controls.Add(btnP60);
             }
-            y += 40;
+            y += 34;
+
+            // Temporary timed switch row
+            bool isTempActive = _tempSwitchUntilUtc > DateTime.UtcNow;
+            if (isTempActive)
+            {
+                int minsLeft = Math.Max(1, (int)Math.Ceiling((_tempSwitchUntilUtc - DateTime.UtcNow).TotalMinutes));
+                Label lblTemp = new Label
+                {
+                    Text = L.T("Timer: ", "Таймер: ") + _tempSwitchLabel + " (" + minsLeft + L.T("m", "м") + ")",
+                    Left = pad,
+                    Top = y + 5,
+                    Width = innerW - 102,
+                    Height = 18,
+                    Font = new Font("Segoe UI", 8.2f, FontStyle.Bold),
+                    ForeColor = _p.Accent,
+                    AutoEllipsis = true
+                };
+                Controls.Add(lblTemp);
+
+                ModernButton btnCancelTemp = new ModernButton(_p, false)
+                {
+                    Text = L.T("Cancel timer", "Отменить"),
+                    Left = formW - pad - 96,
+                    Top = y,
+                    Width = 96,
+                    Height = 26,
+                    Font = new Font("Segoe UI", 8.0f)
+                };
+                btnCancelTemp.Click += (s, e) => { Close(); if (_onTempSwitchMinutes != null) _onTempSwitchMinutes(0); };
+                Controls.Add(btnCancelTemp);
+            }
+            else
+            {
+                Label lblTempCap = new Label
+                {
+                    Text = L.T("Temp switch:", "На время:"),
+                    Left = pad,
+                    Top = y + 5,
+                    Width = 86,
+                    Height = 18,
+                    Font = new Font("Segoe UI", 8.2f),
+                    ForeColor = _p.MutedText
+                };
+                Controls.Add(lblTempCap);
+
+                int tx = pad + 90;
+                int tw = (innerW - 90 - 12) / 3;
+                int[] durations = new int[] { 15, 30, 60 };
+                string[] labels = L.IsRu
+                    ? new string[] { "15 мин", "30 мин", "1 час" }
+                    : new string[] { "15 min", "30 min", "1 hour" };
+                for (int i = 0; i < durations.Length; i++)
+                {
+                    int mins = durations[i];
+                    ModernButton bt = new ModernButton(_p, false)
+                    {
+                        Text = labels[i],
+                        Left = tx + i * (tw + 6),
+                        Top = y,
+                        Width = tw,
+                        Height = 26,
+                        Font = new Font("Segoe UI", 8.0f)
+                    };
+                    bt.Click += (s, e) => { Close(); if (_onTempSwitchMinutes != null) _onTempSwitchMinutes(mins); };
+                    Controls.Add(bt);
+                }
+            }
+            y += 36;
 
             // Footer quick actions bar
             Panel footer = new Panel
@@ -744,7 +892,7 @@ namespace NetcrazeProfiles
 
         private class RuleRow
         {
-            public CheckBox Chk;
+            public ModernToggleSwitch Toggle;
             public TextBox TxtProcs;
             public ModernSelect CmbPolicy;
             public ModernButton BtnRemove;
@@ -793,7 +941,7 @@ namespace NetcrazeProfiles
             };
             Controls.Add(hint);
 
-            Controls.Add(new Label { Text = L.T("Processes (comma-separated)", "Процессы (через запятую)"), Left = 46, Top = 42, Width = 280, Height = 18, ForeColor = _p.MutedText, Font = new Font("Segoe UI", 8.25f) });
+            Controls.Add(new Label { Text = L.T("Processes (comma-separated)", "Процессы (через запятую)"), Left = 64, Top = 42, Width = 264, Height = 18, ForeColor = _p.MutedText, Font = new Font("Segoe UI", 8.25f) });
             Controls.Add(new Label { Text = L.T("Target policy", "Политика"), Left = 344, Top = 42, Width = 190, Height = 18, ForeColor = _p.MutedText, Font = new Font("Segoe UI", 8.25f) });
 
             _rowsPanel = new Panel
@@ -864,9 +1012,9 @@ namespace NetcrazeProfiles
         private void AddRow(AutoRule rule)
         {
             RuleRow row = new RuleRow();
-            row.Chk = new CheckBox { Checked = rule.Enabled, Width = 20, Height = 20 };
+            row.Toggle = new ModernToggleSwitch(_p) { Checked = rule.Enabled, Width = 40, Height = 28 };
             row.TxtProcs = new TextBox { BorderStyle = BorderStyle.None, Text = rule.Processes ?? "" };
-            ModernFieldHost host = new ModernFieldHost(_p, row.TxtProcs, 0, 0, 290, 29, new Padding(8, 6, 8, 5));
+            ModernFieldHost host = new ModernFieldHost(_p, row.TxtProcs, 0, 0, 272, 29, new Padding(8, 6, 8, 5));
 
             row.CmbPolicy = new ModernSelect(_p, false) { Width = 196, Height = 29, MinDropDownWidth = 196 };
             row.CmbPolicy.Items.Add(new PolicyInfo { Id = "", Description = L.DefaultPolicy });
@@ -883,7 +1031,7 @@ namespace NetcrazeProfiles
             row.BtnRemove = new ModernButton(_p, false) { Text = "×", Width = 30, Height = 29, Font = new Font("Segoe UI", 11f, FontStyle.Bold) };
             row.BtnRemove.Click += (s, e) => RemoveRow(row);
 
-            row.All = new Control[] { row.Chk, host, row.CmbPolicy, row.BtnRemove };
+            row.All = new Control[] { row.Toggle, host, row.CmbPolicy, row.BtnRemove };
             _rows.Add(row);
             foreach (Control c in row.All) _rowsPanel.Controls.Add(c);
             RelayoutRows();
@@ -905,8 +1053,8 @@ namespace NetcrazeProfiles
             int y = 4 - _rowsPanel.VerticalScroll.Value;
             foreach (RuleRow r in _rows)
             {
-                r.Chk.Left = 6; r.Chk.Top = y + 5;
-                r.All[1].Left = 32; r.All[1].Top = y;
+                r.Toggle.Left = 4; r.Toggle.Top = y + 1;
+                r.All[1].Left = 50; r.All[1].Top = y;
                 r.CmbPolicy.Left = 330; r.CmbPolicy.Top = y;
                 r.BtnRemove.Left = 534; r.BtnRemove.Top = y;
                 y += 37;
@@ -925,7 +1073,7 @@ namespace NetcrazeProfiles
                 {
                     Processes = procs,
                     PolicyId = pol != null ? (pol.Id ?? "") : "",
-                    Enabled = r.Chk.Checked
+                    Enabled = r.Toggle.Checked
                 });
             }
             ResultRules = res;

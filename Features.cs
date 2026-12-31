@@ -145,6 +145,9 @@ namespace NetcrazeProfiles
         public bool Connected { get; set; }
         public bool Link { get; set; }
         public bool IsDefaultGw { get; set; }
+        public long RxBytes { get; set; }
+        public long TxBytes { get; set; }
+        public bool HasCounters { get; set; }
 
         public string DisplayName
         {
