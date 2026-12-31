@@ -3426,14 +3426,8 @@ namespace NetcrazeProfiles
             }
         }
 
-        private async Task StartTempSwitchAsync(int minutes)
+        private string GetTempSwitchTargetPolicyId()
         {
-            if (!IsConfigured() || _busy) return;
-            if (minutes <= 0)
-            {
-                await CancelTempSwitchAsync(true);
-                return;
-            }
             string nextPolicy = IsOnTargetPolicy(_currentPolicy) ? "" : (HasCustomTargetPolicy() ? _cfg.TargetPolicy : "");
             if (string.Equals(nextPolicy, _currentPolicy ?? "", StringComparison.OrdinalIgnoreCase))
             {
@@ -3443,12 +3437,23 @@ namespace NetcrazeProfiles
                     {
                         if (!string.Equals(p.Id ?? "", _currentPolicy ?? "", StringComparison.OrdinalIgnoreCase))
                         {
-                            nextPolicy = p.Id;
-                            break;
+                            return p.Id;
                         }
                     }
                 }
             }
+            return nextPolicy;
+        }
+
+        private async Task StartTempSwitchAsync(int minutes)
+        {
+            if (!IsConfigured() || _busy) return;
+            if (minutes <= 0)
+            {
+                await CancelTempSwitchAsync(true);
+                return;
+            }
+            string nextPolicy = GetTempSwitchTargetPolicyId();
             if (_tempSwitchUntilUtc <= DateTime.UtcNow)
             {
                 _preTempPolicy = _currentPolicy ?? "";
@@ -3958,6 +3963,11 @@ namespace NetcrazeProfiles
 
         private void ShowFlyout()
         {
+            string tempTargetId = GetTempSwitchTargetPolicyId();
+            string tempTargetLabel = string.Equals(tempTargetId ?? "", _currentPolicy ?? "", StringComparison.OrdinalIgnoreCase)
+                ? ""
+                : GetPolicyDisplayName(tempTargetId);
+
             _flyout = new FlyoutForm(
                 _cfg,
                 _cachedPolicies,
@@ -3971,6 +3981,7 @@ namespace NetcrazeProfiles
                 _autoPauseUntilUtc,
                 _tempSwitchUntilUtc,
                 _tempSwitchLabel,
+                tempTargetLabel,
                 _pingMs,
                 _speedTracker,
                 async (polId, label) =>

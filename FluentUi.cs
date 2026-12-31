@@ -59,8 +59,93 @@ namespace NetcrazeProfiles
         [DllImport("user32.dll")]
         public static extern bool SetForegroundWindow(IntPtr hWnd);
 
+        [StructLayout(LayoutKind.Sequential)]
+        public struct MARGINS
+        {
+            public int Left;
+            public int Right;
+            public int Top;
+            public int Bottom;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct BITMAPINFOHEADER
+        {
+            public int biSize;
+            public int biWidth;
+            public int biHeight;
+            public short biPlanes;
+            public short biBitCount;
+            public int biCompression;
+            public int biSizeImage;
+            public int biXPelsPerMeter;
+            public int biYPelsPerMeter;
+            public int biClrUsed;
+            public int biClrImportant;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct BITMAPINFO
+        {
+            public BITMAPINFOHEADER bmiHeader;
+            public int bmiColors;
+        }
+
+        [DllImport("dwmapi.dll")]
+        public static extern int DwmExtendFrameIntoClientArea(IntPtr hWnd, ref MARGINS margins);
+
+        [DllImport("dwmapi.dll")]
+        public static extern int DwmSetWindowAttribute(IntPtr hWnd, int attr, ref int attrValue, int attrSize);
+
+        [DllImport("gdi32.dll")]
+        public static extern IntPtr CreateCompatibleDC(IntPtr hdc);
+
+        [DllImport("gdi32.dll")]
+        public static extern bool DeleteDC(IntPtr hdc);
+
+        [DllImport("gdi32.dll")]
+        public static extern IntPtr SelectObject(IntPtr hdc, IntPtr hgdiobj);
+
+        [DllImport("gdi32.dll")]
+        public static extern bool DeleteObject(IntPtr hObject);
+
+        [DllImport("gdi32.dll")]
+        public static extern IntPtr CreateDIBSection(IntPtr hdc, ref BITMAPINFO pbmi, uint iUsage, out IntPtr ppvBits, IntPtr hSection, uint dwOffset);
+
+        [DllImport("gdi32.dll")]
+        public static extern bool BitBlt(IntPtr hdcDest, int xDest, int yDest, int w, int h, IntPtr hdcSrc, int xSrc, int ySrc, int rop);
+
         public const int WM_NCLBUTTONDOWN = 0xA1;
         public const int HTCAPTION = 0x2;
+        public const int SRCCOPY = 0x00CC0020;
+
+        public static bool TryEnableAcrylic(IntPtr hwnd, bool isDark)
+        {
+            if (hwnd == IntPtr.Zero) return false;
+            try
+            {
+                int darkVal = isDark ? 1 : 0;
+                DwmSetWindowAttribute(hwnd, 20, ref darkVal, 4); // DWMWA_USE_IMMERSIVE_DARK_MODE
+
+                int round = 2; // DWMWCP_ROUND
+                DwmSetWindowAttribute(hwnd, 33, ref round, 4);
+
+                int borderCol = isDark
+                    ? (76 | (76 << 8) | (76 << 16))
+                    : (204 | (204 << 8) | (204 << 16));
+                DwmSetWindowAttribute(hwnd, 34, ref borderCol, 4); // DWMWA_BORDER_COLOR
+
+                MARGINS m = new MARGINS { Left = -1, Right = -1, Top = -1, Bottom = -1 };
+                int hrExt = DwmExtendFrameIntoClientArea(hwnd, ref m);
+                int acrylic = 3; // DWMSBT_TRANSIENTWINDOW
+                int hrBack = DwmSetWindowAttribute(hwnd, 38, ref acrylic, 4);
+                return hrExt == 0 && hrBack == 0;
+            }
+            catch
+            {
+                return false;
+            }
+        }
 
         public static void DragForm(Form form)
         {
