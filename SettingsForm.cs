@@ -10,9 +10,23 @@ namespace NetcrazeProfiles
     public class SettingsForm : Form
     {
         private TextBox _txtUrl;
+        private ModernButton _btnDetect;
+        private ModernSelect _cmbAuthMode;
+        private Label _lblFwStatus;
+        private Label _lblToken;
+        private ModernFieldHost _hostToken;
         private TextBox _txtToken;
+        private Label _lblLogin;
+        private ModernFieldHost _hostLogin;
         private TextBox _txtLogin;
+        private Label _lblPassword;
+        private ModernFieldHost _hostPassword;
         private TextBox _txtPassword;
+        private Label _lblSecurityNote;
+        private System.Windows.Forms.Timer _cooldownTimer;
+        private string _detectedFirmware = "";
+        private string _detectedScheme = "";
+        private bool _updatingAuthModeUi = false;
         private ModernSelect _cmbPolicy;
         private ModernSelect _cmbDevice;
         private ModernSelect _cmbLang;
@@ -120,13 +134,34 @@ namespace NetcrazeProfiles
         protected override async void OnShown(EventArgs e)
         {
             base.OnShown(e);
+            UpdateCooldownUi();
             if (_skipAutoLoad) return;
-            bool hasAuth = !string.IsNullOrWhiteSpace(_txtToken.Text) ||
-                           (!string.IsNullOrWhiteSpace(_txtLogin.Text) && !string.IsNullOrEmpty(_txtPassword.Text));
-            if (hasAuth && !string.IsNullOrWhiteSpace(_txtUrl.Text) && (_policies.Count == 0 || _hosts.Count == 0))
+            string url = _txtUrl.Text.Trim();
+            if (AuthGuard.GetRemainingLockout(url) > TimeSpan.Zero) return;
+            bool tokenMode = IsTokenModeSelected();
+            bool hasAuth = tokenMode
+                ? !string.IsNullOrWhiteSpace(_txtToken.Text)
+                : (!string.IsNullOrWhiteSpace(_txtLogin.Text) && !string.IsNullOrEmpty(_txtPassword.Text));
+            if (tokenMode && !AuthGuard.IsTokenTransportSafe(url))
+            {
+                UpdateTransportWarningUi();
+                return;
+            }
+            if (hasAuth && !string.IsNullOrWhiteSpace(url) && (_policies.Count == 0 || _hosts.Count == 0))
             {
                 await LoadFromRouterAsync(false);
             }
+        }
+
+        protected override void OnFormClosed(FormClosedEventArgs e)
+        {
+            if (_cooldownTimer != null)
+            {
+                _cooldownTimer.Stop();
+                _cooldownTimer.Dispose();
+                _cooldownTimer = null;
+            }
+            base.OnFormClosed(e);
         }
 
         protected override void OnHandleCreated(EventArgs e)
@@ -196,14 +231,65 @@ namespace NetcrazeProfiles
             };
             int cy = 9;
             cardConn.Controls.Add(MakeLabel(L.RouterUrl, cPad, cy + 4, labelW));
+            int detectW = 124;
+            int urlW = inputW - detectW - 8;
             _txtUrl = new TextBox();
-            cardConn.Controls.Add(WrapTextBox(_txtUrl, inputX, cy, inputW, rowH));
+            _txtUrl.TextChanged += (s, e) =>
+            {
+                UpdateTransportWarningUi();
+                UpdateCooldownUi();
+            };
+            cardConn.Controls.Add(WrapTextBox(_txtUrl, inputX, cy, urlW, rowH));
+
+            _btnDetect = new ModernButton(_palette, false)
+            {
+                IconGlyph = FluentGlyphs.Router,
+                Text = L.T("Detect", "Определить"),
+                Left = inputX + urlW + 8,
+                Top = cy,
+                Width = detectW,
+                Height = rowH
+            };
+            _btnDetect.Click += async (s, e) => await DetectFirmwareAsync(true);
+            cardConn.Controls.Add(_btnDetect);
             cy += rowStep;
 
-            cardConn.Controls.Add(MakeLabel(L.TokenLabel, cPad, cy + 4, labelW));
-            _txtToken = new TextBox { UseSystemPasswordChar = true };
-            cardConn.Controls.Add(WrapTextBox(_txtToken, inputX, cy, inputW, rowH));
+            cardConn.Controls.Add(MakeLabel(L.T("Firmware / Auth:", "Прошивка / вход:"), cPad, cy + 4, labelW));
+            _cmbAuthMode = new ModernSelect(_palette, false)
+            {
+                Left = inputX,
+                Top = cy,
+                Width = 246,
+                Height = rowH,
+                MinDropDownWidth = 260
+            };
+            _cmbAuthMode.Items.Add(L.T("5.2+ — Access Token", "5.2+ — Токен доступа"));
+            _cmbAuthMode.Items.Add(L.T("≤ 5.1 — Login & Password", "до 5.1 — Логин и пароль"));
+            _cmbAuthMode.SelectedIndexChanged += (s, e) =>
+            {
+                if (_updatingAuthModeUi) return;
+                ApplyAuthModeVisibility(true);
+            };
+            cardConn.Controls.Add(_cmbAuthMode);
+
+            _lblFwStatus = new Label
+            {
+                Left = inputX + 254,
+                Top = cy + 5,
+                Width = inputW - 254,
+                Height = 18,
+                ForeColor = _palette.MutedText,
+                BackColor = Color.Transparent
+            };
+            cardConn.Controls.Add(_lblFwStatus);
             cy += rowStep;
+
+            // Mutually exclusive auth row: EITHER Token OR Login + Password (never both)
+            _lblToken = MakeLabel(L.TokenLabel, cPad, cy + 4, labelW);
+            cardConn.Controls.Add(_lblToken);
+            _txtToken = new TextBox { UseSystemPasswordChar = true };
+            _hostToken = WrapTextBox(_txtToken, inputX, cy, inputW, rowH);
+            cardConn.Controls.Add(_hostToken);
 
             const int loginW = 160;
             const int passLabelW = 72;
@@ -211,11 +297,13 @@ namespace NetcrazeProfiles
             int passInputX = inputX + loginW + passGap + passLabelW;
             int passInputW = inputW - loginW - passGap - passLabelW;
 
-            cardConn.Controls.Add(MakeLabel(L.OrLogin, cPad, cy + 4, labelW));
+            _lblLogin = MakeLabel(L.T("Login:", "Логин:"), cPad, cy + 4, labelW);
+            cardConn.Controls.Add(_lblLogin);
             _txtLogin = new TextBox();
-            cardConn.Controls.Add(WrapTextBox(_txtLogin, inputX, cy, loginW, rowH));
+            _hostLogin = WrapTextBox(_txtLogin, inputX, cy, loginW, rowH);
+            cardConn.Controls.Add(_hostLogin);
 
-            cardConn.Controls.Add(new Label
+            _lblPassword = new Label
             {
                 Text = L.PasswordShort,
                 Left = inputX + loginW + passGap,
@@ -225,10 +313,12 @@ namespace NetcrazeProfiles
                 ForeColor = _palette.Text,
                 BackColor = Color.Transparent,
                 TextAlign = ContentAlignment.TopRight
-            });
+            };
+            cardConn.Controls.Add(_lblPassword);
 
             _txtPassword = new TextBox { UseSystemPasswordChar = true };
-            cardConn.Controls.Add(WrapTextBox(_txtPassword, passInputX, cy, passInputW, rowH));
+            _hostPassword = WrapTextBox(_txtPassword, passInputX, cy, passInputW, rowH);
+            cardConn.Controls.Add(_hostPassword);
             cy += rowStep;
 
             _btnLoad = new ModernButton(_palette, false)
@@ -542,14 +632,14 @@ namespace NetcrazeProfiles
             y += cardSys.Height + 7;
 
             Font noteFont = ThemeHelper.MakeFont(7.9f, FontStyle.Regular);
-            int noteHeight = TextRenderer.MeasureText(
-                L.SecurityNote,
-                noteFont,
-                new Size(cardW, 120),
-                TextFormatFlags.WordBreak).Height + 2;
-            Label note = new Label
+            string noteToken = GetSecurityNoteForMode(true);
+            string notePass = GetSecurityNoteForMode(false);
+            int h1 = TextRenderer.MeasureText(noteToken, noteFont, new Size(cardW, 120), TextFormatFlags.WordBreak).Height;
+            int h2 = TextRenderer.MeasureText(notePass, noteFont, new Size(cardW, 120), TextFormatFlags.WordBreak).Height;
+            int noteHeight = Math.Max(h1, h2) + 2;
+            _lblSecurityNote = new Label
             {
-                Text = L.SecurityNote,
+                Text = noteToken,
                 Left = padX + 2,
                 Top = y,
                 Width = cardW - 4,
@@ -558,8 +648,11 @@ namespace NetcrazeProfiles
                 BackColor = Color.Transparent,
                 Font = noteFont
             };
-            Controls.Add(note);
+            Controls.Add(_lblSecurityNote);
             y += noteHeight + 8;
+
+            _cooldownTimer = new System.Windows.Forms.Timer { Interval = 1000 };
+            _cooldownTimer.Tick += (s, e) => UpdateCooldownUi();
 
             // --- Footer action bar ---
             Panel footer = new Panel
@@ -743,13 +836,149 @@ namespace NetcrazeProfiles
             e.Handled = true;
         }
 
+        private bool IsTokenModeSelected()
+        {
+            return _cmbAuthMode == null || _cmbAuthMode.SelectedIndex != 1;
+        }
+
+        private static string GetSecurityNoteForMode(bool tokenMode)
+        {
+            if (tokenMode)
+            {
+                return L.T(
+                    "KeeneticOS / Netcraze 5.2+: create Access Token over HTTPS (Management -> Users -> Access Tokens). Encrypted with Windows DPAPI.",
+                    "KeeneticOS / Netcraze 5.2+: создайте токен по HTTPS (Управление -> Пользователи -> Токены). Шифрование: DPAPI.");
+            }
+            return L.T(
+                "KeeneticOS 4.x / ≤ 5.1: uses MD5+SHA256 challenge-response (no token needed). Anti-ban guard pauses after 3 failures. DPAPI.",
+                "KeeneticOS 4.x / до 5.1: вход по логину и паролю (MD5+SHA256). Защита от бана после 3 ошибок. Шифрование: DPAPI.");
+        }
+
+        private void ApplyAuthModeVisibility(bool focusInput)
+        {
+            bool tokenMode = IsTokenModeSelected();
+            if (_lblToken != null) _lblToken.Visible = tokenMode;
+            if (_hostToken != null) _hostToken.Visible = tokenMode;
+
+            if (_lblLogin != null) _lblLogin.Visible = !tokenMode;
+            if (_hostLogin != null) _hostLogin.Visible = !tokenMode;
+            if (_lblPassword != null) _lblPassword.Visible = !tokenMode;
+            if (_hostPassword != null) _hostPassword.Visible = !tokenMode;
+
+            if (_lblSecurityNote != null)
+                _lblSecurityNote.Text = GetSecurityNoteForMode(tokenMode);
+
+            UpdateTransportWarningUi();
+
+            if (focusInput && IsHandleCreated)
+            {
+                if (tokenMode && _txtToken != null) _txtToken.Focus();
+                else if (!tokenMode && _txtLogin != null) _txtLogin.Focus();
+            }
+        }
+
+        private void SetAuthMode(string mode, bool focusInput)
+        {
+            int targetIdx = string.Equals(mode, "password", StringComparison.OrdinalIgnoreCase) ? 1 : 0;
+            _updatingAuthModeUi = true;
+            try
+            {
+                if (_cmbAuthMode != null) _cmbAuthMode.SelectedIndex = targetIdx;
+            }
+            finally
+            {
+                _updatingAuthModeUi = false;
+            }
+            ApplyAuthModeVisibility(focusInput);
+        }
+
+        private void UpdateFwStatusLabel()
+        {
+            if (_lblFwStatus == null) return;
+            if (!string.IsNullOrEmpty(_detectedFirmware))
+            {
+                bool needsToken = AuthGuard.IsVersionTokenRequired(_detectedFirmware);
+                _lblFwStatus.ForeColor = needsToken ? Color.FromArgb(16, 185, 129) : Color.FromArgb(96, 165, 250);
+                _lblFwStatus.Text = "v" + _detectedFirmware + (needsToken
+                    ? L.T(" · token", " · нужен токен")
+                    : L.T(" · login/pass", " · логин/пароль"));
+            }
+            else if (string.Equals(_detectedScheme, "ndw4", StringComparison.OrdinalIgnoreCase) ||
+                     string.Equals(_detectedScheme, "ndw4+ndw2", StringComparison.OrdinalIgnoreCase))
+            {
+                _lblFwStatus.ForeColor = Color.FromArgb(16, 185, 129);
+                _lblFwStatus.Text = L.T("5.2+ (x-ndw4) · token", "5.2+ (x-ndw4) · токен");
+            }
+            else if (string.Equals(_detectedScheme, "ndw2", StringComparison.OrdinalIgnoreCase))
+            {
+                _lblFwStatus.ForeColor = Color.FromArgb(96, 165, 250);
+                _lblFwStatus.Text = L.T("≤ 5.1 (x-ndw2) · login", "до 5.1 (x-ndw2) · пароль");
+            }
+            else
+            {
+                _lblFwStatus.ForeColor = _palette.MutedText;
+                _lblFwStatus.Text = L.T("Click Detect to check", "Нажмите «Определить»");
+            }
+        }
+
+        private void UpdateTransportWarningUi()
+        {
+            if (_lblLoadStatus == null || _txtUrl == null) return;
+            if (AuthGuard.GetRemainingLockout(_txtUrl.Text.Trim()) > TimeSpan.Zero) return;
+            bool tokenMode = IsTokenModeSelected();
+            string url = _txtUrl.Text.Trim();
+            if (tokenMode && !string.IsNullOrEmpty(url) && !AuthGuard.IsTokenTransportSafe(url))
+            {
+                _lblLoadStatus.ForeColor = Color.FromArgb(245, 158, 11);
+                _lblLoadStatus.Text = L.T("Use HTTPS for token", "Для токена нужен HTTPS");
+            }
+            else if (_lblLoadStatus.ForeColor == Color.FromArgb(245, 158, 11))
+            {
+                _lblLoadStatus.ForeColor = _palette.MutedText;
+                _lblLoadStatus.Text = "";
+            }
+        }
+
+        private void UpdateCooldownUi()
+        {
+            if (_txtUrl == null || _btnLoad == null || _lblLoadStatus == null) return;
+            TimeSpan rem = AuthGuard.GetRemainingLockout(_txtUrl.Text.Trim());
+            if (rem > TimeSpan.Zero)
+            {
+                _btnLoad.Enabled = false;
+                _lblLoadStatus.ForeColor = Color.FromArgb(239, 68, 68);
+                _lblLoadStatus.Text = L.T(
+                    "Anti-ban pause: " + AuthGuard.FormatRemaining(rem),
+                    "Пауза (бан): " + AuthGuard.FormatRemaining(rem));
+                if (_cooldownTimer != null && !_cooldownTimer.Enabled) _cooldownTimer.Start();
+            }
+            else
+            {
+                if (_cooldownTimer != null && _cooldownTimer.Enabled)
+                {
+                    _cooldownTimer.Stop();
+                    _btnLoad.Enabled = true;
+                    _lblLoadStatus.ForeColor = _palette.MutedText;
+                    _lblLoadStatus.Text = "";
+                    UpdateTransportWarningUi();
+                }
+            }
+        }
+
         private void LoadFromConfig()
         {
             _txtUrl.Text = _cfg.RouterUrl;
             _txtToken.Text = _cfg.GetAccessToken();
             _txtLogin.Text = _cfg.Login;
             _txtPassword.Text = _cfg.GetPassword();
+            _detectedFirmware = _cfg.DetectedFirmware ?? "";
+            _detectedScheme = _cfg.AuthScheme ?? "";
             _txtPingHost.Text = string.IsNullOrWhiteSpace(_cfg.PingHost) ? "1.1.1.1" : _cfg.PingHost;
+
+            string effMode = _cfg.GetEffectiveAuthMode();
+            if (string.IsNullOrEmpty(effMode)) effMode = "token";
+            SetAuthMode(effMode, false);
+            UpdateFwStatusLabel();
 
             _chkAuto.Checked = _cfg.AutoSwitchEnabled;
             _chkSaveRouter.Checked = _cfg.SaveConfigOnRouter;
@@ -767,6 +996,7 @@ namespace NetcrazeProfiles
                 _lblLoadStatus.ForeColor = _palette.MutedText;
                 _lblLoadStatus.Text = (_policies.Count + 1) + " / " + _hosts.Count;
             }
+            UpdateTransportWarningUi();
 
             string lang = (_cfg.Language ?? "en").ToLowerInvariant();
             if (lang == "ru") _cmbLang.SelectedIndex = 1;
@@ -783,9 +1013,21 @@ namespace NetcrazeProfiles
         private void ApplyUiValuesToConfig()
         {
             _cfg.RouterUrl = _txtUrl.Text.Trim().TrimEnd('/');
-            _cfg.SetAccessToken(_txtToken.Text);
-            _cfg.Login = _txtLogin.Text.Trim();
-            _cfg.SetPassword(_txtPassword.Text);
+            bool tokenMode = IsTokenModeSelected();
+            _cfg.AuthMode = tokenMode ? "token" : "password";
+            _cfg.DetectedFirmware = _detectedFirmware ?? "";
+            _cfg.AuthScheme = _detectedScheme ?? "";
+            if (tokenMode)
+            {
+                _cfg.SetAccessToken(_txtToken.Text);
+                _cfg.SetPassword("");
+            }
+            else
+            {
+                _cfg.SetAccessToken("");
+                _cfg.Login = _txtLogin.Text.Trim();
+                _cfg.SetPassword(_txtPassword.Text);
+            }
             _cfg.PingHost = string.IsNullOrWhiteSpace(_txtPingHost.Text) ? "1.1.1.1" : _txtPingHost.Text.Trim();
 
             if (_cmbLang.SelectedIndex == 1) _cfg.Language = "ru";
@@ -899,16 +1141,147 @@ namespace NetcrazeProfiles
             }
         }
 
+        private async Task<RouterAuthProbeResult> DetectFirmwareAsync(bool showPromptDialog)
+        {
+            string url = _txtUrl.Text.Trim();
+            _btnDetect.Enabled = false;
+            _lblFwStatus.ForeColor = _palette.MutedText;
+            _lblFwStatus.Text = L.T("Checking...", "Проверка...");
+            try
+            {
+                RouterAuthProbeResult probe = await KeeneticRciClient.ProbeRouterAuthAsync(url);
+                if (probe.InCooldown)
+                {
+                    UpdateCooldownUi();
+                    if (showPromptDialog)
+                        MessageBox.Show(probe.Message, "Netcraze Profiles", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return probe;
+                }
+
+                if (probe.Ok)
+                {
+                    _detectedScheme = probe.AuthScheme ?? "";
+                    if (!string.IsNullOrEmpty(probe.FirmwareVersion))
+                        _detectedFirmware = probe.FirmwareVersion;
+                    if (!string.IsNullOrEmpty(probe.RecommendedMode))
+                        SetAuthMode(probe.RecommendedMode, true);
+                    UpdateFwStatusLabel();
+
+                    _lblLoadStatus.ForeColor = Color.FromArgb(16, 185, 129);
+                    _lblLoadStatus.Text = string.Equals(probe.RecommendedMode, "token", StringComparison.OrdinalIgnoreCase)
+                        ? L.T("Enter token", "Введите токен")
+                        : L.T("Enter login & password", "Введите логин и пароль");
+
+                    if (showPromptDialog)
+                    {
+                        string prompt = string.Equals(probe.RecommendedMode, "token", StringComparison.OrdinalIgnoreCase)
+                            ? L.T("Enter your Access Token (X-NDMA-TKN) and click \"Load from router\".\n(Management → Users and Access → Access Tokens)",
+                                  "Введите токен доступа (X-NDMA-TKN) и нажмите «Загрузить с роутера».\n(Управление → Пользователи и доступ → Токены доступа)")
+                            : L.T("Enter your router login and password and click \"Load from router\".",
+                                  "Введите логин и пароль роутера и нажмите «Загрузить с роутера».");
+                        MessageBox.Show(probe.Message + "\n\n" + prompt, "Netcraze Profiles", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    }
+                    return probe;
+                }
+
+                _lblFwStatus.ForeColor = probe.SuspectedIpBan || probe.AccessBlocked
+                    ? Color.FromArgb(239, 68, 68)
+                    : Color.FromArgb(245, 158, 11);
+                _lblFwStatus.Text = probe.SuspectedIpBan
+                    ? L.T("Possible IP ban!", "Возможен бан IP!")
+                    : L.T("Not detected", "Не определена");
+                UpdateCooldownUi();
+                if (showPromptDialog && !string.IsNullOrEmpty(probe.Message))
+                    MessageBox.Show(probe.Message, "Netcraze Profiles", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return probe;
+            }
+            finally
+            {
+                _btnDetect.Enabled = true;
+            }
+        }
+
         private async Task LoadFromRouterAsync(bool showErrorDialog)
         {
+            string url = _txtUrl.Text.Trim();
+            string urlErr;
+            if (!AuthGuard.IsValidRouterUrl(url, out urlErr))
+            {
+                if (showErrorDialog)
+                    MessageBox.Show(urlErr, "Netcraze Profiles", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+
+            if (AuthGuard.GetRemainingLockout(url) > TimeSpan.Zero)
+            {
+                UpdateCooldownUi();
+                if (showErrorDialog)
+                {
+                    TimeSpan rem = AuthGuard.GetRemainingLockout(url);
+                    MessageBox.Show(
+                        L.T("Anti-ban pause active (" + AuthGuard.FormatRemaining(rem) + " left) to avoid router IP ban.",
+                            "Активна пауза защиты от бана (осталось " + AuthGuard.FormatRemaining(rem) + "), чтобы роутер не забанил IP."),
+                        "Netcraze Profiles", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                }
+                return;
+            }
+
+            bool tokenMode = IsTokenModeSelected();
+            bool missingCreds = tokenMode
+                ? string.IsNullOrWhiteSpace(_txtToken.Text)
+                : (string.IsNullOrWhiteSpace(_txtLogin.Text) || string.IsNullOrEmpty(_txtPassword.Text));
+
+            if (missingCreds)
+            {
+                // First safely probe firmware via read-only GET /auth so we ask for the right credential
+                if (string.IsNullOrEmpty(_detectedScheme))
+                {
+                    RouterAuthProbeResult probe = await DetectFirmwareAsync(showErrorDialog);
+                    if (probe != null && probe.Ok) return;
+                }
+                if (showErrorDialog)
+                {
+                    string ask = IsTokenModeSelected()
+                        ? L.T("Enter your Access Token (X-NDMA-TKN).", "Введите токен доступа (X-NDMA-TKN).")
+                        : L.T("Enter your router login and password.", "Введите логин и пароль роутера.");
+                    MessageBox.Show(ask, "Netcraze Profiles", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    if (IsTokenModeSelected()) _txtToken.Focus();
+                    else if (string.IsNullOrWhiteSpace(_txtLogin.Text)) _txtLogin.Focus();
+                    else _txtPassword.Focus();
+                }
+                return;
+            }
+
+            if (tokenMode && !AuthGuard.IsTokenTransportSafe(url))
+            {
+                UpdateTransportWarningUi();
+                if (showErrorDialog)
+                {
+                    MessageBox.Show(
+                        L.T("Access Token (X-NDMA-TKN) is allowed ONLY over HTTPS (e.g. https://192.168.1.1:8443) or 127.0.0.1:79.\nRequest was NOT sent.",
+                            "Токен доступа (X-NDMA-TKN) разрешён ТОЛЬКО по HTTPS (например, https://192.168.1.1:8443) или 127.0.0.1:79.\nЗапрос НЕ отправлен."),
+                        "Netcraze Profiles", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                }
+                return;
+            }
+
             _btnLoad.Enabled = false;
+            _btnDetect.Enabled = false;
             _lblLoadStatus.ForeColor = _palette.MutedText;
             _lblLoadStatus.Text = L.Loading;
             try
             {
-                using (KeeneticRciClient client = new KeeneticRciClient(_txtUrl.Text.Trim(), _txtLogin.Text.Trim(), _txtPassword.Text, _txtToken.Text))
+                string login = tokenMode ? "" : _txtLogin.Text.Trim();
+                string pass = tokenMode ? "" : _txtPassword.Text;
+                string tok = tokenMode ? _txtToken.Text : "";
+                using (KeeneticRciClient client = new KeeneticRciClient(url, login, pass, tok))
                 {
                     await client.AuthenticateAsync();
+                    string fw = await client.FetchFirmwareVersionSafeAsync();
+                    if (!string.IsNullOrEmpty(fw)) _detectedFirmware = fw;
+                    if (!string.IsNullOrEmpty(client.DetectedScheme)) _detectedScheme = client.DetectedScheme;
+                    UpdateFwStatusLabel();
+
                     _policies = await client.GetPoliciesAsync();
                     _hosts = await client.GetHostsAsync();
 
@@ -918,10 +1291,29 @@ namespace NetcrazeProfiles
                     _lblLoadStatus.Text = "OK: " + (_policies.Count + 1) + " / " + _hosts.Count;
                 }
             }
+            catch (AuthGuardException agx)
+            {
+                if (agx.IsModeMismatch && !string.IsNullOrEmpty(agx.RecommendedMode))
+                {
+                    _detectedScheme = "ndw4";
+                    SetAuthMode(agx.RecommendedMode, true);
+                    UpdateFwStatusLabel();
+                }
+                _lblLoadStatus.ForeColor = Color.FromArgb(239, 68, 68);
+                _lblLoadStatus.Text = agx.Remaining > TimeSpan.Zero
+                    ? L.T("Pause: " + AuthGuard.FormatRemaining(agx.Remaining), "Пауза: " + AuthGuard.FormatRemaining(agx.Remaining))
+                    : L.T("Switch to token", "Нужен токен");
+                UpdateCooldownUi();
+                if (showErrorDialog)
+                {
+                    MessageBox.Show(agx.Message, "Netcraze Profiles", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                }
+            }
             catch (Exception ex)
             {
                 _lblLoadStatus.ForeColor = Color.FromArgb(239, 68, 68);
                 _lblLoadStatus.Text = L.Error;
+                UpdateCooldownUi();
                 if (showErrorDialog)
                 {
                     MessageBox.Show(ex.Message, "Netcraze Profiles", MessageBoxButtons.OK, MessageBoxIcon.Warning);
@@ -929,12 +1321,23 @@ namespace NetcrazeProfiles
             }
             finally
             {
-                _btnLoad.Enabled = true;
+                _btnDetect.Enabled = true;
+                if (AuthGuard.GetRemainingLockout(url) <= TimeSpan.Zero)
+                    _btnLoad.Enabled = true;
             }
         }
 
         private void OnSaveClick(object sender, EventArgs e)
         {
+            string url = _txtUrl.Text.Trim();
+            if (IsTokenModeSelected() && !string.IsNullOrWhiteSpace(_txtToken.Text) && !AuthGuard.IsTokenTransportSafe(url))
+            {
+                MessageBox.Show(
+                    L.T("Access Token (X-NDMA-TKN) requires HTTPS (e.g. https://192.168.1.1:8443) or 127.0.0.1:79.\nUpdate Router URL before saving.",
+                        "Токен доступа (X-NDMA-TKN) требует HTTPS (например, https://192.168.1.1:8443) или 127.0.0.1:79.\nИсправьте URL роутера перед сохранением."),
+                    "Netcraze Profiles", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
             ApplyUiValuesToConfig();
             ConfigStore.Save(_cfg);
             string logMsg = L.T("Settings saved.", "Настройки сохранены.");

@@ -48,6 +48,9 @@ namespace NetcrazeProfiles
         public string PingHost { get; set; }
         public bool HomeNetworkOnly { get; set; }
         public string HomeGatewayIp { get; set; }
+        public string AuthMode { get; set; }
+        public string DetectedFirmware { get; set; }
+        public string AuthScheme { get; set; }
 
         public AppConfig()
         {
@@ -79,6 +82,18 @@ namespace NetcrazeProfiles
             PingHost = "1.1.1.1";
             HomeNetworkOnly = false;
             HomeGatewayIp = "";
+            AuthMode = "";
+            DetectedFirmware = "";
+            AuthScheme = "";
+        }
+
+        public string GetEffectiveAuthMode()
+        {
+            string m = (AuthMode ?? "").Trim().ToLowerInvariant();
+            if (m == "token" || m == "password") return m;
+            if (!string.IsNullOrEmpty(GetAccessToken())) return "token";
+            if (!string.IsNullOrEmpty(GetPassword())) return "password";
+            return "";
         }
 
         public bool IsPinned(string mac)
@@ -1310,11 +1325,14 @@ namespace NetcrazeProfiles
 
         private bool IsConfigured()
         {
+            if (string.IsNullOrWhiteSpace(_cfg.RouterUrl) || string.IsNullOrWhiteSpace(_cfg.TargetMac))
+                return false;
+            string mode = _cfg.GetEffectiveAuthMode();
+            if (mode == "token") return !string.IsNullOrEmpty(_cfg.GetAccessToken());
+            if (mode == "password") return !string.IsNullOrWhiteSpace(_cfg.Login) && !string.IsNullOrEmpty(_cfg.GetPassword());
             bool hasToken = !string.IsNullOrEmpty(_cfg.GetAccessToken());
             bool hasCreds = !string.IsNullOrWhiteSpace(_cfg.Login) && !string.IsNullOrEmpty(_cfg.GetPassword());
-            return !string.IsNullOrWhiteSpace(_cfg.RouterUrl) &&
-                   (hasToken || hasCreds) &&
-                   !string.IsNullOrWhiteSpace(_cfg.TargetMac);
+            return hasToken || hasCreds;
         }
 
         private bool HasCustomTargetPolicy()
@@ -1329,7 +1347,13 @@ namespace NetcrazeProfiles
                 _client.Dispose();
                 _client = null;
             }
-            _client = new KeeneticRciClient(_cfg.RouterUrl, _cfg.Login, _cfg.GetPassword(), _cfg.GetAccessToken());
+            string mode = _cfg.GetEffectiveAuthMode();
+            if (mode == "token")
+                _client = new KeeneticRciClient(_cfg.RouterUrl, "", "", _cfg.GetAccessToken());
+            else if (mode == "password")
+                _client = new KeeneticRciClient(_cfg.RouterUrl, _cfg.Login, _cfg.GetPassword(), "");
+            else
+                _client = new KeeneticRciClient(_cfg.RouterUrl, _cfg.Login, _cfg.GetPassword(), _cfg.GetAccessToken());
         }
 
         private string GetTargetPolicyDisplay()
@@ -1556,9 +1580,11 @@ namespace NetcrazeProfiles
 
         private static bool IsAuthError(Exception ex)
         {
+            if (ex is AuthGuardException) return true;
             string m = (ex != null && ex.Message != null) ? ex.Message.ToLowerInvariant() : "";
             return m.Contains("401") || m.Contains("403") || m.Contains("auth") || m.Contains("token") ||
-                   m.Contains("авторизац") || m.Contains("токен") || m.Contains("x-ndw4");
+                   m.Contains("авторизац") || m.Contains("токен") || m.Contains("x-ndw4") || m.Contains("x-ndma-tkn") ||
+                   m.Contains("anti-ban") || m.Contains("защита от бана") || m.Contains("бан ip");
         }
 
         private async Task RefreshStatusAsync(bool notifyOnError)
@@ -1868,6 +1894,8 @@ namespace NetcrazeProfiles
         private async Task OpenSettingsAsync()
         {
             string prevUrl = _cfg.RouterUrl;
+            string prevMode = _cfg.GetEffectiveAuthMode();
+            string prevCredHash = AuthGuard.ComputeCredFingerprint(prevMode, _cfg.Login, _cfg.GetPassword(), _cfg.GetAccessToken());
             using (SettingsForm form = new SettingsForm(_cfg, _cachedPolicies, _cachedHosts, _authPaused))
             {
                 if (form.ShowDialog() == DialogResult.OK)
@@ -1884,20 +1912,29 @@ namespace NetcrazeProfiles
                         _lastWanState.Clear();
                         _wanStateInitialized = false;
                     }
+                    string newMode = _cfg.GetEffectiveAuthMode();
+                    string newCredHash = AuthGuard.ComputeCredFingerprint(newMode, _cfg.Login, _cfg.GetPassword(), _cfg.GetAccessToken());
+                    bool authChanged = !string.Equals(prevUrl ?? "", _cfg.RouterUrl ?? "", StringComparison.OrdinalIgnoreCase) ||
+                                       !string.Equals(prevMode, newMode, StringComparison.OrdinalIgnoreCase) ||
+                                       !string.Equals(prevCredHash, newCredHash, StringComparison.Ordinal);
+
                     UpdateTimerInterval();
                     _autoSwitched = false;
                     _lastAutoPolicy = "";
                     _scheduleSwitched = false;
                     _lastScheduleKey = "";
                     _failoverActive = false;
-                    _authPaused = false;
+                    if (authChanged) _authPaused = false;
                     _lastMatchedProc = "";
                     _lastPingUtc = DateTime.MinValue;
                     RegisterConfiguredHotkey(true);
                     RebuildClient();
                     if (CheckHomeNetworkState(true))
                     {
-                        await RefreshStatusAsync(true);
+                        if (!_authPaused && (authChanged || AuthGuard.GetRemainingLockout(_cfg.RouterUrl) == TimeSpan.Zero))
+                            await RefreshStatusAsync(true);
+                        else
+                            UpdateTrayVisuals();
                         Task unusedPing = RunPingAsync();
                     }
                     else

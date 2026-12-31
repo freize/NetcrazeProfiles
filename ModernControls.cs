@@ -610,12 +610,14 @@ namespace NetcrazeProfiles
 
         public int MinDropDownWidth { get; set; }
         public List<object> Items { get { return _items; } }
+        public event EventHandler SelectedIndexChanged;
 
         public int SelectedIndex
         {
             get { return _selectedIndex; }
             set
             {
+                int prev = _selectedIndex;
                 if (value >= 0 && value < _items.Count)
                 {
                     _selectedIndex = value;
@@ -633,6 +635,11 @@ namespace NetcrazeProfiles
                     _selectedIndex = -1;
                 }
                 Invalidate();
+                if (_selectedIndex != prev)
+                {
+                    EventHandler h = SelectedIndexChanged;
+                    if (h != null) h(this, EventArgs.Empty);
+                }
             }
         }
 

@@ -49,6 +49,9 @@ namespace NetcrazeProfiles
                         if (string.IsNullOrWhiteSpace(cfg.PingHost)) cfg.PingHost = "1.1.1.1";
                         if (cfg.FailoverPolicy == null) cfg.FailoverPolicy = "";
                         if (cfg.HomeGatewayIp == null) cfg.HomeGatewayIp = "";
+                        if (cfg.AuthMode == null) cfg.AuthMode = "";
+                        if (cfg.DetectedFirmware == null) cfg.DetectedFirmware = "";
+                        if (cfg.AuthScheme == null) cfg.AuthScheme = "";
                         return cfg;
                     }
                 }
@@ -165,15 +168,346 @@ namespace NetcrazeProfiles
         public override string ToString() { return DisplayName; }
     }
 
+    public class AuthGuardException : InvalidOperationException
+    {
+        public TimeSpan Remaining { get; private set; }
+        public bool IsModeMismatch { get; private set; }
+        public string RecommendedMode { get; private set; }
+
+        public AuthGuardException(string message, TimeSpan remaining, bool isModeMismatch, string recommendedMode)
+            : base(message)
+        {
+            Remaining = remaining;
+            IsModeMismatch = isModeMismatch;
+            RecommendedMode = recommendedMode ?? "";
+        }
+    }
+
+    public class RouterAuthProbeResult
+    {
+        public bool Ok { get; set; }
+        public string RecommendedMode { get; set; } // "token", "password", or ""
+        public string AuthScheme { get; set; }      // "ndw4", "ndw2", "ndw4+ndw2", "open", ""
+        public string FirmwareVersion { get; set; } // e.g. "5.2.1" if known
+        public bool SupportsNdw4 { get; set; }
+        public bool SupportsNdw2 { get; set; }
+        public bool AccessBlocked { get; set; }
+        public bool SuspectedIpBan { get; set; }
+        public bool InCooldown { get; set; }
+        public TimeSpan CooldownRemaining { get; set; }
+        public int HttpStatus { get; set; }
+        public string Message { get; set; }
+
+        public RouterAuthProbeResult()
+        {
+            RecommendedMode = "";
+            AuthScheme = "";
+            FirmwareVersion = "";
+            Message = "";
+        }
+    }
+
+    /// <summary>
+    /// Client-side anti-lockout guard for KeeneticOS / Netcraze routers.
+    /// Router default brute-force ban: 5 failed attempts in 3 minutes -> 15 min IP ban.
+    /// Stops strictly earlier (3 failures / 3 min) and blocks repeating unchanged bad credentials.
+    /// </summary>
+    public static class AuthGuard
+    {
+        public const int MaxFailuresPerWindow = 3;
+        public static readonly TimeSpan FailureWindow = TimeSpan.FromMinutes(3);
+        public static readonly TimeSpan LockoutCooldown = TimeSpan.FromMinutes(3);
+        public static readonly TimeSpan SameCredCooldown = TimeSpan.FromSeconds(30);
+        public static readonly TimeSpan MinProbeInterval = TimeSpan.FromSeconds(2);
+
+        private class HostAuthState
+        {
+            public readonly List<DateTime> Failures = new List<DateTime>();
+            public DateTime LockoutUntilUtc = DateTime.MinValue;
+            public DateTime LastFailedAtUtc = DateTime.MinValue;
+            public string LastFailedMode = "";
+            public string LastFailedCredHash = "";
+            public DateTime LastProbeUtc = DateTime.MinValue;
+        }
+
+        private static readonly object Sync = new object();
+        private static readonly Dictionary<string, HostAuthState> States = new Dictionary<string, HostAuthState>(StringComparer.OrdinalIgnoreCase);
+
+        public static string NormalizeUrl(string url)
+        {
+            if (string.IsNullOrWhiteSpace(url)) return "";
+            string trimmed = url.Trim().TrimEnd('/');
+            Uri u;
+            if (Uri.TryCreate(trimmed, UriKind.Absolute, out u))
+            {
+                string scheme = (u.Scheme ?? "").ToLowerInvariant();
+                string host = (u.Host ?? "").ToLowerInvariant();
+                string port = u.IsDefaultPort ? "" : ":" + u.Port.ToString(CultureInfo.InvariantCulture);
+                string path = (u.AbsolutePath ?? "").TrimEnd('/');
+                return scheme + "://" + host + port + path;
+            }
+            return trimmed.ToLowerInvariant();
+        }
+
+        public static bool IsValidRouterUrl(string url, out string error)
+        {
+            error = "";
+            string trimmed = (url ?? "").Trim();
+            if (string.IsNullOrEmpty(trimmed))
+            {
+                error = L.T("Router URL is empty.", "URL роутера не задан.");
+                return false;
+            }
+            Uri u;
+            if (!Uri.TryCreate(trimmed, UriKind.Absolute, out u) ||
+                (!string.Equals(u.Scheme, "http", StringComparison.OrdinalIgnoreCase) &&
+                 !string.Equals(u.Scheme, "https", StringComparison.OrdinalIgnoreCase)) ||
+                string.IsNullOrWhiteSpace(u.Host))
+            {
+                error = L.T(
+                    "Invalid router URL. Use https://... or http://...",
+                    "Некорректный URL роутера. Укажите https://... или http://...");
+                return false;
+            }
+            return true;
+        }
+
+        public static bool IsHttps(string url)
+        {
+            Uri u;
+            return Uri.TryCreate((url ?? "").Trim(), UriKind.Absolute, out u) &&
+                   string.Equals(u.Scheme, "https", StringComparison.OrdinalIgnoreCase);
+        }
+
+        public static bool IsLoopbackHttp(string url)
+        {
+            Uri u;
+            if (!Uri.TryCreate((url ?? "").Trim(), UriKind.Absolute, out u)) return false;
+            if (!string.Equals(u.Scheme, "http", StringComparison.OrdinalIgnoreCase)) return false;
+            string host = (u.Host ?? "").ToLowerInvariant();
+            return host == "127.0.0.1" || host == "localhost" || host == "::1";
+        }
+
+        public static bool IsTokenTransportSafe(string url)
+        {
+            return IsHttps(url) || IsLoopbackHttp(url);
+        }
+
+        public static string ComputeCredFingerprint(string authMode, string login, string password, string token)
+        {
+            string raw = (authMode ?? "").Trim().ToLowerInvariant() + "\0" +
+                         (login ?? "").Trim() + "\0" +
+                         (password ?? "") + "\0" +
+                         (token ?? "").Trim();
+            using (SHA256 sha = SHA256.Create())
+            {
+                byte[] hash = sha.ComputeHash(Encoding.UTF8.GetBytes(raw));
+                StringBuilder sb = new StringBuilder(hash.Length * 2);
+                for (int i = 0; i < hash.Length; i++) sb.Append(hash[i].ToString("x2"));
+                return sb.ToString();
+            }
+        }
+
+        private static HostAuthState GetStateLocked(string key)
+        {
+            HostAuthState st;
+            if (!States.TryGetValue(key, out st))
+            {
+                st = new HostAuthState();
+                States[key] = st;
+            }
+            DateTime cutoff = DateTime.UtcNow - FailureWindow;
+            for (int i = st.Failures.Count - 1; i >= 0; i--)
+            {
+                if (st.Failures[i] < cutoff) st.Failures.RemoveAt(i);
+            }
+            return st;
+        }
+
+        public static string FormatRemaining(TimeSpan ts)
+        {
+            if (ts <= TimeSpan.Zero) return "0:00";
+            int totalSec = Math.Max(1, (int)Math.Ceiling(ts.TotalSeconds));
+            return (totalSec / 60).ToString(CultureInfo.InvariantCulture) + ":" + (totalSec % 60).ToString("00", CultureInfo.InvariantCulture);
+        }
+
+        public static bool TryCheckAllowed(string url, string authMode, string credHash, out string reason, out TimeSpan remaining)
+        {
+            reason = "";
+            remaining = TimeSpan.Zero;
+            string key = NormalizeUrl(url);
+            if (string.IsNullOrEmpty(key)) return true;
+
+            lock (Sync)
+            {
+                HostAuthState st = GetStateLocked(key);
+                DateTime now = DateTime.UtcNow;
+
+                if (st.LockoutUntilUtc > now)
+                {
+                    remaining = st.LockoutUntilUtc - now;
+                    reason = L.T(
+                        "Anti-ban pause active (" + FormatRemaining(remaining) + " left). Too many failed auth attempts — stopped before router's 15-min IP ban.",
+                        "Пауза защиты от бана (осталось " + FormatRemaining(remaining) + "). Остановлено до срабатывания 15-мин блокировки роутера.");
+                    return false;
+                }
+
+                if (!string.IsNullOrEmpty(credHash) &&
+                    string.Equals(st.LastFailedCredHash, credHash, StringComparison.Ordinal) &&
+                    string.Equals(st.LastFailedMode, authMode ?? "", StringComparison.OrdinalIgnoreCase) &&
+                    st.LastFailedAtUtc != DateTime.MinValue)
+                {
+                    TimeSpan elapsed = now - st.LastFailedAtUtc;
+                    if (elapsed < SameCredCooldown)
+                    {
+                        remaining = SameCredCooldown - elapsed;
+                        reason = L.T(
+                            "These exact credentials were just rejected. Update them or wait " + FormatRemaining(remaining) + " (anti-ban protection).",
+                            "Эти данные только что были отклонены роутером. Измените их или подождите " + FormatRemaining(remaining) + " (защита от бана).");
+                        return false;
+                    }
+                }
+                return true;
+            }
+        }
+
+        public static bool CanProbeNow(string url, out TimeSpan remaining)
+        {
+            remaining = TimeSpan.Zero;
+            string key = NormalizeUrl(url);
+            if (string.IsNullOrEmpty(key)) return true;
+
+            lock (Sync)
+            {
+                HostAuthState st = GetStateLocked(key);
+                DateTime now = DateTime.UtcNow;
+                if (st.LockoutUntilUtc > now)
+                {
+                    remaining = st.LockoutUntilUtc - now;
+                    return false;
+                }
+                TimeSpan elapsed = now - st.LastProbeUtc;
+                if (st.LastProbeUtc != DateTime.MinValue && elapsed < MinProbeInterval)
+                {
+                    remaining = MinProbeInterval - elapsed;
+                    return false;
+                }
+                st.LastProbeUtc = now;
+                return true;
+            }
+        }
+
+        public static int RecordAuthFailure(string url, string authMode, string credHash, out bool triggeredLockout)
+        {
+            triggeredLockout = false;
+            string key = NormalizeUrl(url);
+            if (string.IsNullOrEmpty(key)) return 0;
+
+            lock (Sync)
+            {
+                HostAuthState st = GetStateLocked(key);
+                DateTime now = DateTime.UtcNow;
+                st.Failures.Add(now);
+                st.LastFailedAtUtc = now;
+                st.LastFailedMode = authMode ?? "";
+                st.LastFailedCredHash = credHash ?? "";
+                if (st.Failures.Count >= MaxFailuresPerWindow)
+                {
+                    st.LockoutUntilUtc = now + LockoutCooldown;
+                    triggeredLockout = true;
+                }
+                return st.Failures.Count;
+            }
+        }
+
+        public static void RecordSuspectedBan(string url)
+        {
+            string key = NormalizeUrl(url);
+            if (string.IsNullOrEmpty(key)) return;
+
+            lock (Sync)
+            {
+                HostAuthState st = GetStateLocked(key);
+                if (st.Failures.Count > 0)
+                {
+                    st.LockoutUntilUtc = DateTime.UtcNow + LockoutCooldown;
+                }
+            }
+        }
+
+        public static void RecordAuthSuccess(string url)
+        {
+            string key = NormalizeUrl(url);
+            if (string.IsNullOrEmpty(key)) return;
+
+            lock (Sync)
+            {
+                HostAuthState st;
+                if (States.TryGetValue(key, out st))
+                {
+                    st.Failures.Clear();
+                    st.LockoutUntilUtc = DateTime.MinValue;
+                    st.LastFailedAtUtc = DateTime.MinValue;
+                    st.LastFailedMode = "";
+                    st.LastFailedCredHash = "";
+                }
+            }
+        }
+
+        public static int GetRecentFailureCount(string url)
+        {
+            string key = NormalizeUrl(url);
+            if (string.IsNullOrEmpty(key)) return 0;
+            lock (Sync)
+            {
+                return GetStateLocked(key).Failures.Count;
+            }
+        }
+
+        public static TimeSpan GetRemainingLockout(string url)
+        {
+            string key = NormalizeUrl(url);
+            if (string.IsNullOrEmpty(key)) return TimeSpan.Zero;
+            lock (Sync)
+            {
+                HostAuthState st = GetStateLocked(key);
+                TimeSpan rem = st.LockoutUntilUtc - DateTime.UtcNow;
+                return rem > TimeSpan.Zero ? rem : TimeSpan.Zero;
+            }
+        }
+
+        public static bool IsVersionTokenRequired(string versionText)
+        {
+            if (string.IsNullOrWhiteSpace(versionText)) return false;
+            System.Text.RegularExpressions.Match m = System.Text.RegularExpressions.Regex.Match(versionText, @"(\d+)\.(\d+)(?:\.(\d+))?");
+            if (!m.Success) return false;
+            int maj, min, patch = 0;
+            if (!int.TryParse(m.Groups[1].Value, out maj)) return false;
+            if (!int.TryParse(m.Groups[2].Value, out min)) return false;
+            if (m.Groups[3].Success) int.TryParse(m.Groups[3].Value, out patch);
+            if (maj > 5) return true;
+            if (maj == 5 && min >= 2) return true;
+            if (maj == 5 && min == 1 && patch >= 9) return true;
+            return false;
+        }
+    }
+
     public class KeeneticRciClient : IDisposable
     {
         private readonly string _baseUrl;
         private readonly string _login;
         private readonly string _password;
         private readonly string _accessToken;
+        private readonly string _credFingerprint;
         private readonly HttpClient _http;
         private readonly JavaScriptSerializer _json;
         private readonly SemaphoreSlim _authLock = new SemaphoreSlim(1, 1);
+        private DateTime _lastAuthOkUtc = DateTime.MinValue;
+        private string _detectedFirmware = "";
+        private string _detectedScheme = "";
+
+        public string DetectedFirmware { get { return _detectedFirmware; } }
+        public string DetectedScheme { get { return _detectedScheme; } }
 
         static KeeneticRciClient()
         {
@@ -196,15 +530,17 @@ namespace NetcrazeProfiles
         public KeeneticRciClient(string baseUrl, string login, string password, string accessToken)
         {
             _baseUrl = (baseUrl ?? "").Trim().TrimEnd('/');
-            _login = login ?? "";
-            _password = password ?? "";
             _accessToken = (accessToken ?? "").Trim();
+            bool tokenMode = !string.IsNullOrEmpty(_accessToken);
+            _login = tokenMode ? "" : (login ?? "");
+            _password = tokenMode ? "" : (password ?? "");
+            _credFingerprint = AuthGuard.ComputeCredFingerprint(tokenMode ? "token" : "password", _login, _password, _accessToken);
             var handler = new HttpClientHandler();
             handler.CookieContainer = new CookieContainer();
             handler.UseCookies = true;
             _http = new HttpClient(handler);
             _http.Timeout = TimeSpan.FromSeconds(8);
-            if (!string.IsNullOrEmpty(_accessToken))
+            if (tokenMode)
             {
                 _http.DefaultRequestHeaders.TryAddWithoutValidation("X-NDMA-TKN", _accessToken);
             }
@@ -251,46 +587,323 @@ namespace NetcrazeProfiles
             return "";
         }
 
-        public async Task AuthenticateAsync()
+        private static string GetJoinedHeaderValue(HttpResponseMessage resp, string name)
+        {
+            IEnumerable<string> values;
+            if (resp.Headers.TryGetValues(name, out values))
+            {
+                return string.Join(" | ", values.ToArray());
+            }
+            return "";
+        }
+
+        private void TryParseFirmwareFromJson(string raw)
+        {
+            if (string.IsNullOrWhiteSpace(raw)) return;
+            try
+            {
+                Dictionary<string, object> d = _json.Deserialize<Dictionary<string, object>>(raw);
+                if (d == null) return;
+                string ver = GetString(d, "release");
+                if (string.IsNullOrEmpty(ver)) ver = GetString(d, "title");
+                if (!string.IsNullOrEmpty(ver)) _detectedFirmware = ver;
+            }
+            catch
+            {
+            }
+        }
+
+        /// <summary>
+        /// Safe read-only probe (GET /auth with NO credentials and NO X-NDMA-TKN).
+        /// Does not consume brute-force lockout attempts on KeeneticOS / Netcraze.
+        /// </summary>
+        public static async Task<RouterAuthProbeResult> ProbeRouterAuthAsync(string baseUrl)
+        {
+            RouterAuthProbeResult res = new RouterAuthProbeResult();
+            string urlErr;
+            if (!AuthGuard.IsValidRouterUrl(baseUrl, out urlErr))
+            {
+                res.Message = urlErr;
+                return res;
+            }
+            string cleanUrl = baseUrl.Trim().TrimEnd('/');
+
+            TimeSpan wait;
+            if (!AuthGuard.CanProbeNow(cleanUrl, out wait))
+            {
+                TimeSpan lockRem = AuthGuard.GetRemainingLockout(cleanUrl);
+                res.InCooldown = lockRem > TimeSpan.Zero;
+                res.CooldownRemaining = lockRem > TimeSpan.Zero ? lockRem : wait;
+                res.Message = res.InCooldown
+                    ? L.T(
+                        "Anti-ban pause (" + AuthGuard.FormatRemaining(lockRem) + " left). Stopped to avoid router IP ban.",
+                        "Пауза защиты от бана (осталось " + AuthGuard.FormatRemaining(lockRem) + "). Остановлено во избежание блокировки IP.")
+                    : L.T(
+                        "Please wait " + AuthGuard.FormatRemaining(wait) + " before probing again.",
+                        "Подождите " + AuthGuard.FormatRemaining(wait) + " перед повторной проверкой.");
+                return res;
+            }
+
+            try
+            {
+                var handler = new HttpClientHandler();
+                handler.UseCookies = false;
+                using (HttpClient client = new HttpClient(handler))
+                {
+                    client.Timeout = TimeSpan.FromSeconds(5);
+                    HttpResponseMessage resp = await client.GetAsync(cleanUrl + "/auth");
+                    res.HttpStatus = (int)resp.StatusCode;
+
+                    if (resp.StatusCode == HttpStatusCode.OK)
+                    {
+                        res.Ok = true;
+                        res.AuthScheme = "open";
+                        // Try reading /rci/show/version only when /auth already answered 200 (e.g. loopback)
+                        try
+                        {
+                            HttpResponseMessage vResp = await client.GetAsync(cleanUrl + "/rci/show/version");
+                            if (vResp.StatusCode == HttpStatusCode.OK)
+                            {
+                                string vRaw = await vResp.Content.ReadAsStringAsync();
+                                var js = new JavaScriptSerializer();
+                                Dictionary<string, object> vd = js.Deserialize<Dictionary<string, object>>(vRaw);
+                                if (vd != null)
+                                {
+                                    string ver = GetString(vd, "release");
+                                    if (string.IsNullOrEmpty(ver)) ver = GetString(vd, "title");
+                                    res.FirmwareVersion = ver;
+                                }
+                            }
+                        }
+                        catch { }
+
+                        bool needsToken = AuthGuard.IsVersionTokenRequired(res.FirmwareVersion);
+                        res.RecommendedMode = needsToken ? "token" : "password";
+                        res.Message = string.IsNullOrEmpty(res.FirmwareVersion)
+                            ? L.T("Router responded OK without auth prompt.", "Роутер ответил без запроса авторизации.")
+                            : L.T("Firmware " + res.FirmwareVersion + " detected.", "Обнаружена прошивка " + res.FirmwareVersion + ".");
+                        return res;
+                    }
+
+                    string wwwAuth = GetJoinedHeaderValue(resp, "WWW-Authenticate");
+                    string realm = GetHeaderValue(resp, "X-NDM-Realm");
+                    string challenge = GetHeaderValue(resp, "X-NDM-Challenge");
+
+                    bool hasNdw4 = wwwAuth.IndexOf("x-ndw4-interactive", StringComparison.OrdinalIgnoreCase) >= 0;
+                    bool hasNdw2 = wwwAuth.IndexOf("x-ndw2-interactive", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                   (!string.IsNullOrEmpty(realm) && !string.IsNullOrEmpty(challenge));
+
+                    res.SupportsNdw4 = hasNdw4;
+                    res.SupportsNdw2 = hasNdw2;
+
+                    if (hasNdw4)
+                    {
+                        res.Ok = true;
+                        res.AuthScheme = hasNdw2 ? "ndw4+ndw2" : "ndw4";
+                        res.RecommendedMode = "token";
+                        res.Message = L.T(
+                            "Firmware 5.2+ (x-ndw4) detected — Access Token (X-NDMA-TKN) is required.",
+                            "Прошивка 5.2+ (x-ndw4) — требуется токен доступа (X-NDMA-TKN).");
+                        return res;
+                    }
+
+                    if (hasNdw2)
+                    {
+                        res.Ok = true;
+                        res.AuthScheme = "ndw2";
+                        res.RecommendedMode = "password";
+                        res.Message = L.T(
+                            "Firmware 5.1 or older (x-ndw2) detected — use Login and Password.",
+                            "Прошивка до 5.1 (x-ndw2) — используйте логин и пароль.");
+                        return res;
+                    }
+
+                    if (resp.StatusCode == HttpStatusCode.Forbidden)
+                    {
+                        res.AccessBlocked = true;
+                        res.Message = L.T(
+                            "Router denied /auth (HTTP 403). Check RCI/web access rules or HTTPS URL.",
+                            "Роутер запретил /auth (HTTP 403). Проверьте права доступа к веб/RCI или HTTPS.");
+                        return res;
+                    }
+
+                    res.Message = L.T(
+                        "Router did not report auth scheme (HTTP " + res.HttpStatus + "). Choose mode manually.",
+                        "Роутер не вернул схему входа (HTTP " + res.HttpStatus + "). Выберите режим вручную.");
+                    return res;
+                }
+            }
+            catch (TaskCanceledException)
+            {
+                if (AuthGuard.GetRecentFailureCount(cleanUrl) > 0)
+                {
+                    AuthGuard.RecordSuspectedBan(cleanUrl);
+                    res.SuspectedIpBan = true;
+                    res.Message = L.T(
+                        "Connection timed out after failed logins — router may have temporarily banned this IP (usually 15 min).",
+                        "Таймаут после ошибок входа — возможно, роутер временно заблокировал IP (обычно на 15 мин).");
+                }
+                else
+                {
+                    res.Message = L.T(
+                        "Router did not respond (timeout). Check URL and port.",
+                        "Роутер не ответил (таймаут). Проверьте адрес и порт.");
+                }
+                return res;
+            }
+            catch (Exception ex)
+            {
+                res.Message = L.T("Connection check failed: ", "Ошибка проверки: ") + ex.Message;
+                return res;
+            }
+        }
+
+        private string FormatFailureSuffix(string mode, bool triggeredLockout, int failCount)
+        {
+            if (triggeredLockout)
+            {
+                return L.T(
+                    "\n\nAnti-ban guard paused auth attempts for 3 min (" + failCount + "/" + AuthGuard.MaxFailuresPerWindow + " failures) to avoid router's 15-min IP ban.",
+                    "\n\nЗащита от бана поставила паузу на 3 мин (" + failCount + "/" + AuthGuard.MaxFailuresPerWindow + " ошибок), чтобы роутер не забанил IP на 15 мин.");
+            }
+            int left = Math.Max(0, AuthGuard.MaxFailuresPerWindow - failCount);
+            return L.T(
+                "\nAttempts left before anti-ban pause: " + left + ".",
+                "\nПопыток до паузы защиты от бана: " + left + ".");
+        }
+
+        public Task AuthenticateAsync()
+        {
+            return AuthenticateInternalAsync(null);
+        }
+
+        private async Task AuthenticateInternalAsync(DateTime? skipIfAuthedAfterUtc)
         {
             await _authLock.WaitAsync();
             try
             {
-                if (string.IsNullOrEmpty(_baseUrl)) throw new InvalidOperationException(L.T("Router URL is empty.", "URL роутера не задан."));
-                if (!string.IsNullOrEmpty(_accessToken))
+                if (skipIfAuthedAfterUtc.HasValue && _lastAuthOkUtc > skipIfAuthedAfterUtc.Value)
+                    return;
+
+                string urlErr;
+                if (!AuthGuard.IsValidRouterUrl(_baseUrl, out urlErr))
+                    throw new InvalidOperationException(urlErr);
+
+                bool tokenMode = !string.IsNullOrEmpty(_accessToken);
+                string modeName = tokenMode ? "token" : "password";
+
+                string guardReason;
+                TimeSpan guardWait;
+                if (!AuthGuard.TryCheckAllowed(_baseUrl, modeName, _credFingerprint, out guardReason, out guardWait))
                 {
-                    HttpResponseMessage checkResp = await _http.GetAsync(_baseUrl + "/rci/show/version");
-                    if (checkResp.StatusCode == HttpStatusCode.OK) return;
+                    throw new AuthGuardException(guardReason, guardWait, false, "");
+                }
+
+                if (tokenMode)
+                {
+                    // Pre-flight check: never send X-NDMA-TKN over plain HTTP (except loopback 127.0.0.1 / localhost)
+                    if (!AuthGuard.IsTokenTransportSafe(_baseUrl))
+                    {
+                        throw new InvalidOperationException(L.T(
+                            "Refusing to send Access Token (X-NDMA-TKN) over plain HTTP. Use HTTPS (e.g. https://192.168.1.1:8443) or 127.0.0.1:79.",
+                            "Токен доступа (X-NDMA-TKN) не отправляется по обычному HTTP. Используйте HTTPS (например, https://192.168.1.1:8443) или 127.0.0.1:79."));
+                    }
+
+                    HttpResponseMessage checkResp;
+                    try
+                    {
+                        checkResp = await _http.GetAsync(_baseUrl + "/rci/show/version");
+                    }
+                    catch (TaskCanceledException)
+                    {
+                        if (AuthGuard.GetRecentFailureCount(_baseUrl) > 0)
+                        {
+                            AuthGuard.RecordSuspectedBan(_baseUrl);
+                            throw new AuthGuardException(
+                                L.T("Router timed out after auth errors — possible temporary IP ban (15 min).",
+                                    "Таймаут после ошибок входа — возможен временный бан IP (15 мин)."),
+                                AuthGuard.LockoutCooldown, false, "");
+                        }
+                        throw;
+                    }
+
+                    if (checkResp.StatusCode == HttpStatusCode.OK)
+                    {
+                        string vRaw = await checkResp.Content.ReadAsStringAsync();
+                        TryParseFirmwareFromJson(vRaw);
+                        _detectedScheme = "token";
+                        AuthGuard.RecordAuthSuccess(_baseUrl);
+                        _lastAuthOkUtc = DateTime.UtcNow;
+                        return;
+                    }
                     if (checkResp.StatusCode == HttpStatusCode.Unauthorized || checkResp.StatusCode == HttpStatusCode.Forbidden)
                     {
+                        bool locked;
+                        int fails = AuthGuard.RecordAuthFailure(_baseUrl, "token", _credFingerprint, out locked);
                         string detail = GetHeaderValue(checkResp, "X-Detail");
-                        string extra = _baseUrl.StartsWith("http://", StringComparison.OrdinalIgnoreCase) &&
-                                       _baseUrl.IndexOf("127.0.0.1", StringComparison.OrdinalIgnoreCase) < 0
-                            ? L.T(
-                                "\n\nIMPORTANT: KeeneticOS / Netcraze allows X-NDMA-TKN only over HTTPS (e.g. https://192.168.1.1:8443) or plain HTTP on 127.0.0.1:79.",
-                                "\n\nВАЖНО: KeeneticOS / Netcraze разрешает X-NDMA-TKN ТОЛЬКО по HTTPS (например, https://192.168.1.1:8443) или по HTTP на 127.0.0.1:79.")
-                            : "";
-                        if (!string.IsNullOrEmpty(detail)) extra = "\nX-Detail: " + detail + extra;
+                        string extra = !string.IsNullOrEmpty(detail) ? "\nX-Detail: " + detail : "";
                         throw new InvalidOperationException(L.T(
                             "Access token (X-NDMA-TKN) rejected by router (HTTP " + (int)checkResp.StatusCode + ").",
-                            "Токен доступа (X-NDMA-TKN) отклонён роутером (HTTP " + (int)checkResp.StatusCode + ").") + extra);
+                            "Токен доступа (X-NDMA-TKN) отклонён роутером (HTTP " + (int)checkResp.StatusCode + ").")
+                            + extra + FormatFailureSuffix("token", locked, fails));
                     }
                     throw new InvalidOperationException(L.T(
                         "Token check failed (HTTP " + (int)checkResp.StatusCode + ").",
                         "Ошибка проверки токена (HTTP " + (int)checkResp.StatusCode + ")."));
                 }
 
-                HttpResponseMessage getResp = await _http.GetAsync(_baseUrl + "/auth");
-                if (getResp.StatusCode == HttpStatusCode.OK) return;
+                // Password mode (x-ndw2-interactive)
+                if (string.IsNullOrWhiteSpace(_login) || string.IsNullOrEmpty(_password))
+                {
+                    throw new InvalidOperationException(L.T(
+                        "Enter login and password.",
+                        "Введите логин и пароль."));
+                }
+
+                HttpResponseMessage getResp;
+                try
+                {
+                    getResp = await _http.GetAsync(_baseUrl + "/auth");
+                }
+                catch (TaskCanceledException)
+                {
+                    if (AuthGuard.GetRecentFailureCount(_baseUrl) > 0)
+                    {
+                        AuthGuard.RecordSuspectedBan(_baseUrl);
+                        throw new AuthGuardException(
+                            L.T("Router timed out after auth errors — possible temporary IP ban (15 min).",
+                                "Таймаут после ошибок входа — возможен временный бан IP (15 мин)."),
+                            AuthGuard.LockoutCooldown, false, "");
+                    }
+                    throw;
+                }
+
+                if (getResp.StatusCode == HttpStatusCode.OK)
+                {
+                    AuthGuard.RecordAuthSuccess(_baseUrl);
+                    _lastAuthOkUtc = DateTime.UtcNow;
+                    return;
+                }
 
                 string realm = GetHeaderValue(getResp, "X-NDM-Realm");
                 string challenge = GetHeaderValue(getResp, "X-NDM-Challenge");
-                string wwwAuth = "";
-                IEnumerable<string> authHeaders;
-                if (getResp.Headers.TryGetValues("WWW-Authenticate", out authHeaders))
+                string wwwAuth = GetJoinedHeaderValue(getResp, "WWW-Authenticate");
+                bool hasNdw4 = wwwAuth.IndexOf("x-ndw4-interactive", StringComparison.OrdinalIgnoreCase) >= 0;
+                bool hasNdw2 = wwwAuth.IndexOf("x-ndw2-interactive", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                               (!string.IsNullOrEmpty(realm) && !string.IsNullOrEmpty(challenge));
+
+                if (hasNdw4) _detectedScheme = hasNdw2 ? "ndw4+ndw2" : "ndw4";
+                else if (hasNdw2) _detectedScheme = "ndw2";
+
+                // Strict anti-ban: never POST legacy ndw2 hash if firmware only offers x-ndw4-interactive!
+                if (hasNdw4 && !hasNdw2)
                 {
-                    wwwAuth = string.Join(" | ", authHeaders.ToArray());
+                    throw new AuthGuardException(
+                        L.T("Router firmware 5.2+ requires an Access Token (X-NDMA-TKN) over HTTPS. Login/password request was NOT sent to prevent an IP ban.",
+                            "Прошивка 5.2+ требует токен доступа (X-NDMA-TKN) по HTTPS. Запрос с паролем НЕ отправлен, чтобы избежать бана IP."),
+                        TimeSpan.Zero, true, "token");
                 }
+
                 if (string.IsNullOrEmpty(realm) || string.IsNullOrEmpty(challenge))
                 {
                     throw new InvalidOperationException(L.T(
@@ -308,16 +921,24 @@ namespace NetcrazeProfiles
                 HttpResponseMessage postResp = await _http.PostAsync(_baseUrl + "/auth", new StringContent(body, Encoding.UTF8, "application/json"));
                 if (postResp.StatusCode != HttpStatusCode.OK)
                 {
-                    if (wwwAuth.IndexOf("x-ndw4-interactive", StringComparison.OrdinalIgnoreCase) >= 0)
+                    bool locked;
+                    int fails = AuthGuard.RecordAuthFailure(_baseUrl, "password", _credFingerprint, out locked);
+                    if (hasNdw4)
                     {
-                        throw new InvalidOperationException(L.T(
-                            "Router (Netcraze / KeeneticOS 5.2+) requires an Access Token (X-NDMA-TKN) over HTTPS or x-ndw4-interactive (HTTP " + (int)postResp.StatusCode + ").",
-                            "Роутер (Netcraze / KeeneticOS 5.2+) требует токен доступа (X-NDMA-TKN) по HTTPS или x-ndw4-interactive (HTTP " + (int)postResp.StatusCode + ")."));
+                        throw new AuthGuardException(
+                            L.T("Router (5.2+ / x-ndw4) rejected login/password (HTTP " + (int)postResp.StatusCode + "). Switch to Access Token (X-NDMA-TKN) over HTTPS.",
+                                "Роутер (5.2+ / x-ndw4) отклонил логин и пароль (HTTP " + (int)postResp.StatusCode + "). Перейдите на токен доступа (X-NDMA-TKN) по HTTPS.")
+                                + FormatFailureSuffix("password", locked, fails),
+                            locked ? AuthGuard.LockoutCooldown : TimeSpan.Zero, true, "token");
                     }
                     throw new InvalidOperationException(L.T(
                         "Router authentication failed (HTTP " + (int)postResp.StatusCode + "). Check login and password.",
-                        "Ошибка авторизации на роутере (HTTP " + (int)postResp.StatusCode + "). Проверьте логин и пароль."));
+                        "Ошибка авторизации на роутере (HTTP " + (int)postResp.StatusCode + "). Проверьте логин и пароль.")
+                        + FormatFailureSuffix("password", locked, fails));
                 }
+
+                AuthGuard.RecordAuthSuccess(_baseUrl);
+                _lastAuthOkUtc = DateTime.UtcNow;
             }
             finally
             {
@@ -325,13 +946,62 @@ namespace NetcrazeProfiles
             }
         }
 
+        public async Task<string> FetchFirmwareVersionSafeAsync()
+        {
+            if (!string.IsNullOrEmpty(_detectedFirmware)) return _detectedFirmware;
+            try
+            {
+                string raw = await GetJsonAsync("/rci/show/version");
+                TryParseFirmwareFromJson(raw);
+            }
+            catch
+            {
+            }
+            return _detectedFirmware;
+        }
+
+        private Task ReauthenticateOnceIfStaleAsync(DateTime authBefore)
+        {
+            if (AuthGuard.GetRecentFailureCount(_baseUrl) > 0)
+            {
+                string reason;
+                TimeSpan rem;
+                if (!AuthGuard.TryCheckAllowed(_baseUrl, string.IsNullOrEmpty(_accessToken) ? "password" : "token", _credFingerprint, out reason, out rem))
+                    throw new AuthGuardException(reason, rem, false, "");
+                throw new AuthGuardException(
+                    L.T("Stopped automatic re-login after previous auth error (anti-ban protection).",
+                        "Автоповтор входа остановлен после ошибки авторизации (защита от бана)."),
+                    TimeSpan.Zero, false, "");
+            }
+            return AuthenticateInternalAsync(authBefore);
+        }
+
         private async Task<string> GetJsonAsync(string path)
         {
+            DateTime authBefore = _lastAuthOkUtc;
             HttpResponseMessage resp = await _http.GetAsync(_baseUrl + path);
-            if (resp.StatusCode == HttpStatusCode.Unauthorized && string.IsNullOrEmpty(_accessToken))
+            if (resp.StatusCode == HttpStatusCode.Unauthorized)
             {
-                await AuthenticateAsync();
+                if (!string.IsNullOrEmpty(_accessToken))
+                {
+                    bool locked;
+                    int fails = AuthGuard.RecordAuthFailure(_baseUrl, "token", _credFingerprint, out locked);
+                    throw new InvalidOperationException(L.T(
+                        "Access token (X-NDMA-TKN) rejected by router (HTTP 401).",
+                        "Токен доступа (X-NDMA-TKN) отклонён роутером (HTTP 401).")
+                        + FormatFailureSuffix("token", locked, fails));
+                }
+                await ReauthenticateOnceIfStaleAsync(authBefore);
                 resp = await _http.GetAsync(_baseUrl + path);
+            }
+            else if (resp.StatusCode == HttpStatusCode.Forbidden && !string.IsNullOrEmpty(_accessToken))
+            {
+                bool locked;
+                int fails = AuthGuard.RecordAuthFailure(_baseUrl, "token", _credFingerprint, out locked);
+                throw new InvalidOperationException(L.T(
+                    "Access token (X-NDMA-TKN) denied by router (HTTP 403).",
+                    "Токен доступа (X-NDMA-TKN) запрещён роутером (HTTP 403).")
+                    + FormatFailureSuffix("token", locked, fails));
             }
             if (!resp.IsSuccessStatusCode)
             {
@@ -342,12 +1012,31 @@ namespace NetcrazeProfiles
 
         private async Task<string> PostJsonAsync(string path, object payload)
         {
+            DateTime authBefore = _lastAuthOkUtc;
             string body = _json.Serialize(payload);
             HttpResponseMessage resp = await _http.PostAsync(_baseUrl + path, new StringContent(body, Encoding.UTF8, "application/json"));
-            if (resp.StatusCode == HttpStatusCode.Unauthorized && string.IsNullOrEmpty(_accessToken))
+            if (resp.StatusCode == HttpStatusCode.Unauthorized)
             {
-                await AuthenticateAsync();
+                if (!string.IsNullOrEmpty(_accessToken))
+                {
+                    bool locked;
+                    int fails = AuthGuard.RecordAuthFailure(_baseUrl, "token", _credFingerprint, out locked);
+                    throw new InvalidOperationException(L.T(
+                        "Access token (X-NDMA-TKN) rejected by router (HTTP 401).",
+                        "Токен доступа (X-NDMA-TKN) отклонён роутером (HTTP 401).")
+                        + FormatFailureSuffix("token", locked, fails));
+                }
+                await ReauthenticateOnceIfStaleAsync(authBefore);
                 resp = await _http.PostAsync(_baseUrl + path, new StringContent(body, Encoding.UTF8, "application/json"));
+            }
+            else if (resp.StatusCode == HttpStatusCode.Forbidden && !string.IsNullOrEmpty(_accessToken))
+            {
+                bool locked;
+                int fails = AuthGuard.RecordAuthFailure(_baseUrl, "token", _credFingerprint, out locked);
+                throw new InvalidOperationException(L.T(
+                    "Access token (X-NDMA-TKN) denied by router (HTTP 403).",
+                    "Токен доступа (X-NDMA-TKN) запрещён роутером (HTTP 403).")
+                    + FormatFailureSuffix("token", locked, fails));
             }
             if (!resp.IsSuccessStatusCode)
             {
