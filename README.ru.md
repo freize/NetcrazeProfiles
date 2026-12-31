@@ -11,6 +11,7 @@
 ![Dependencies](https://img.shields.io/badge/зависимости-нет-6366F1?style=flat-square)
 ![Runtime](https://img.shields.io/badge/.NET-Framework%204.x-512BD4?style=flat-square)
 ![Languages](https://img.shields.io/badge/язык-RU%20%7C%20EN-0EA5E9?style=flat-square)
+[![Build & Release](https://github.com/freize/NetcrazeProfiles/actions/workflows/release.yml/badge.svg)](https://github.com/freize/NetcrazeProfiles/actions/workflows/release.yml)
 [![Release](https://img.shields.io/github/v/release/freize/NetcrazeProfiles?style=flat-square&color=22C55E)](https://github.com/freize/NetcrazeProfiles/releases)
 
 <br>

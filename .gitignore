@@ -3,4 +3,5 @@
 *.lnk
 *.log
 *.bak
+*.sha256
 config.json

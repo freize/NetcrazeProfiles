@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v1.1.1). Leave empty to only upload build artifacts."
+        description: "Release tag (e.g. v1.4.0). Leave empty to only build and upload artifacts."
         required: false
         type: string
 
@@ -18,16 +18,104 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Build NetcrazeProfiles.exe
-        shell: cmd
-        run: call build.bat
-
-      - name: Build per-user installer (Inno Setup)
+      - name: Resolve version
         shell: pwsh
         env:
           INPUT_TAG: ${{ inputs.tag }}
           REF_NAME: ${{ github.ref_name }}
           REF: ${{ github.ref }}
+        run: |
+          $rawTag = if ($env:INPUT_TAG) { $env:INPUT_TAG.Trim() } elseif ($env:REF -like 'refs/tags/v*') { $env:REF_NAME } else { "" }
+          if ($rawTag -and $rawTag -notmatch '^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$') {
+            throw "Invalid release tag format: $rawTag (expected vX.Y.Z or vX.Y.Z-prerelease)"
+          }
+
+          $ver = ""
+          if ($rawTag -match '^v([0-9]+\.[0-9]+\.[0-9]+)') {
+            $ver = $Matches[1]
+          } else {
+            $src = Get-Content "NetcrazeProfiles.cs" -Raw
+            if ($src -match '\[assembly:\s*AssemblyVersion\("([0-9]+\.[0-9]+\.[0-9]+)') {
+              $ver = $Matches[1]
+            } else {
+              $ver = "1.4.0"
+            }
+          }
+
+          $isPre = ($rawTag -match '-')
+          "RELEASE_TAG=$rawTag" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "APP_VERSION=$ver" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "IS_PRERELEASE=$isPre" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "Resolved APP_VERSION=$ver RELEASE_TAG='$rawTag' IS_PRERELEASE=$isPre"
+
+      - name: Sync AssemblyVersion with release tag
+        if: env.RELEASE_TAG != ''
+        shell: pwsh
+        run: |
+          $ver4 = "$env:APP_VERSION.0"
+          $src = Get-Content "NetcrazeProfiles.cs" -Raw -Encoding UTF8
+          $src = [regex]::Replace($src, '\[assembly:\s*AssemblyVersion\("[^"]+"\)\]', "[assembly: AssemblyVersion(`"$ver4`")]")
+          $src = [regex]::Replace($src, '\[assembly:\s*AssemblyFileVersion\("[^"]+"\)\]', "[assembly: AssemblyFileVersion(`"$ver4`")]")
+          Set-Content "NetcrazeProfiles.cs" -Value $src -Encoding UTF8 -NoNewline
+          Write-Host "Synced AssemblyVersion/AssemblyFileVersion to $ver4"
+
+      - name: Build NetcrazeProfiles.exe
+        shell: cmd
+        run: call build.bat
+
+      - name: Smoke test AuthGuard & Telemetry
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "NetcrazeProfiles.exe")) { throw "NetcrazeProfiles.exe missing!" }
+          $exePath = (Resolve-Path "NetcrazeProfiles.exe").Path
+          $fv = (Get-Item $exePath).VersionInfo.FileVersion
+          Write-Host "Built NetcrazeProfiles.exe FileVersion=$fv"
+          if ($env:APP_VERSION -and -not $fv.StartsWith($env:APP_VERSION)) {
+            throw "Version mismatch: exe=$fv expected=$env:APP_VERSION"
+          }
+
+          $smoke = Join-Path $env:RUNNER_TEMP "netcraze-smoke.ps1"
+          @'
+          $ErrorActionPreference = 'Stop'
+          $exePath = $args[0]
+          [void][System.Reflection.Assembly]::LoadFrom($exePath)
+          function Check([bool]$c, [string]$m) {
+            if (-not $c) { throw ("FAIL: " + $m) }
+            Write-Host ("PASS: " + $m)
+          }
+
+          Check ([NetcrazeProfiles.AuthGuard]::IsTokenTransportSafe('https://192.168.1.1:8443')) 'HTTPS token safe'
+          Check ([NetcrazeProfiles.AuthGuard]::IsTokenTransportSafe('http://127.0.0.1:79')) 'Loopback HTTP token safe'
+          Check (-not [NetcrazeProfiles.AuthGuard]::IsTokenTransportSafe('http://192.168.1.1')) 'LAN HTTP token blocked'
+          Check (-not [NetcrazeProfiles.AuthGuard]::IsVersionTokenRequired('4.3.11')) '4.3.11 -> password'
+          Check ([NetcrazeProfiles.AuthGuard]::IsVersionTokenRequired('5.2.1')) '5.2.1 -> token'
+
+          $locked = $false
+          $u = 'https://ci-check.invalid:8443'
+          [void][NetcrazeProfiles.AuthGuard]::RecordAuthFailure($u, 'token', 'h1', [ref]$locked)
+          [void][NetcrazeProfiles.AuthGuard]::RecordAuthFailure($u, 'token', 'h2', [ref]$locked)
+          Check (-not $locked) '2 failures do not trigger lockout'
+          [void][NetcrazeProfiles.AuthGuard]::RecordAuthFailure($u, 'token', 'h3', [ref]$locked)
+          Check $locked '3rd failure triggers anti-ban lockout'
+          [NetcrazeProfiles.AuthGuard]::RecordAuthSuccess($u)
+
+          $st1 = [NetcrazeProfiles.SystemStatsTracker]::ParseJson('{"cpuload":23,"memory":"256/512","uptime":"100","model":"Netcraze"}')
+          Check ($st1 -ne $null -and $st1.Valid -and [math]::Round($st1.RamPct) -eq 50) 'ParseJson string memory format'
+          $st2 = [NetcrazeProfiles.SystemStatsTracker]::ParseJson('{"cpuload":15,"memtotal":1000,"memfree":400,"memcache":100,"membuffers":50,"uptime":500}')
+          Check ($st2 -ne $null -and $st2.Valid -and [math]::Round($st2.RamPct) -eq 45) 'ParseJson numeric memory format'
+
+          $pt = New-Object NetcrazeProfiles.PingTracker
+          $now = [DateTime]::UtcNow
+          $pt.Add(20, $now.AddSeconds(-6)); $pt.Add(40, $now.AddSeconds(-4)); $pt.Add(-1, $now.AddSeconds(-2))
+          $ps = $pt.GetStats($now, [TimeSpan]::FromSeconds(60))
+          Check ($ps.MinMs -eq 20 -and $ps.MaxMs -eq 40 -and $ps.LostSamples -eq 1) 'PingTracker stats and loss'
+          '@ | Set-Content -Path $smoke -Encoding UTF8
+
+          powershell -NoProfile -ExecutionPolicy Bypass -File $smoke $exePath
+          if ($LASTEXITCODE -ne 0) { throw "Smoke tests failed with exit code $LASTEXITCODE" }
+
+      - name: Build per-user installer (Inno Setup)
+        shell: pwsh
         run: |
           $iscc = @(
             "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
@@ -36,44 +124,46 @@ jobs:
 
           if (-not $iscc) {
             choco install innosetup -y --no-progress
+            if ($LASTEXITCODE -ne 0) { throw "choco install innosetup failed" }
             $iscc = @(
               "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
               "C:\Program Files\Inno Setup 6\ISCC.exe"
             ) | Where-Object { Test-Path $_ } | Select-Object -First 1
           }
-          if (-not $iscc) {
-            throw "Inno Setup compiler (ISCC.exe) not found."
-          }
+          if (-not $iscc) { throw "Inno Setup compiler (ISCC.exe) not found." }
 
-          $rawTag = if ($env:INPUT_TAG) { $env:INPUT_TAG.Trim() } elseif ($env:REF -like 'refs/tags/v*') { $env:REF_NAME } else { "" }
-          $ver = "1.1.0"
-          if ($rawTag -match '^v?([0-9]+\.[0-9]+\.[0-9]+)') {
-            $ver = $Matches[1]
-          } else {
-            $fv = (Get-Item "NetcrazeProfiles.exe").VersionInfo.FileVersion
-            if ($fv -match '^([0-9]+\.[0-9]+\.[0-9]+)') { $ver = $Matches[1] }
-          }
+          Write-Host "Building installer v$env:APP_VERSION with $iscc"
+          & $iscc "/DMyAppVersion=$env:APP_VERSION" "installer\NetcrazeProfiles.iss"
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit code $LASTEXITCODE" }
+          if (-not (Test-Path "NetcrazeProfiles-Setup.exe")) { throw "NetcrazeProfiles-Setup.exe was not generated!" }
 
-          Write-Output "Building installer version $ver with $iscc"
-          & $iscc "/DMyAppVersion=$ver" "installer\NetcrazeProfiles.iss"
-          if ($LASTEXITCODE -ne 0) {
-            throw "ISCC failed with exit code $LASTEXITCODE"
-          }
-
-      - name: Generate SHA256 checksums
+      - name: Generate SHA256 checksums & build summary
         shell: pwsh
         run: |
+          $lines = @(
+            "### Netcraze Profiles v$env:APP_VERSION",
+            "",
+            "| File | Size | SHA-256 |",
+            "| :--- | ---: | :--- |"
+          )
           foreach ($file in @("NetcrazeProfiles.exe", "NetcrazeProfiles-Setup.exe")) {
+            $item = Get-Item $file
             $hash = (Get-FileHash -Algorithm SHA256 -Path $file).Hash.ToLowerInvariant()
             "$hash  $file" | Set-Content -Path "$file.sha256" -Encoding ASCII
-            Get-Content "$file.sha256"
-            Get-Item $file | Select-Object Name, Length
+            $kb = "{0:N1} KB" -f ($item.Length / 1024.0)
+            $lines += "| ``$file`` | $kb | ``$hash`` |"
+            Write-Host "$file ($kb): $hash"
+          }
+          if ($env:GITHUB_STEP_SUMMARY) {
+            $lines -join "`n" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
           }
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
         with:
           name: NetcrazeProfiles-windows
+          if-no-files-found: error
+          retention-days: 30
           path: |
             NetcrazeProfiles.exe
             NetcrazeProfiles.exe.sha256
@@ -81,22 +171,12 @@ jobs:
             NetcrazeProfiles-Setup.exe.sha256
 
       - name: Publish GitHub Release
-        if: inputs.tag != '' || startsWith(github.ref, 'refs/tags/v')
+        if: env.RELEASE_TAG != ''
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          INPUT_TAG: ${{ inputs.tag }}
-          REF_NAME: ${{ github.ref_name }}
-          REF: ${{ github.ref }}
         run: |
-          $tag = if ($env:INPUT_TAG) { $env:INPUT_TAG.Trim() } elseif ($env:REF -like 'refs/tags/v*') { $env:REF_NAME } else { "" }
-          if (-not $tag) {
-            Write-Output "No release tag specified, skipping release publication."
-            exit 0
-          }
-          if ($tag -notmatch '^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$') {
-            throw "Invalid release tag format: $tag"
-          }
+          $tag = $env:RELEASE_TAG
           $assets = @(
             "NetcrazeProfiles.exe",
             "NetcrazeProfiles.exe.sha256",
@@ -106,8 +186,12 @@ jobs:
           gh release view $tag *> $null
           if ($LASTEXITCODE -eq 0) {
             gh release upload $tag @assets --clobber
+            if ($LASTEXITCODE -ne 0) { throw "gh release upload failed with exit code $LASTEXITCODE" }
           } else {
+            $extra = @()
+            if ($env:IS_PRERELEASE -eq 'True') { $extra += '--prerelease' }
             gh release create $tag @assets `
               --title "Netcraze Profiles $tag" `
-              --generate-notes
+              --generate-notes @extra
+            if ($LASTEXITCODE -ne 0) { throw "gh release create failed with exit code $LASTEXITCODE" }
           }
