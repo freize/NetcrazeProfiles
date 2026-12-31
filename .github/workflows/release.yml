@@ -1,0 +1,53 @@
+name: Build & Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build NetcrazeProfiles.exe
+        shell: cmd
+        run: call build.bat
+
+      - name: Generate SHA256 checksum
+        shell: pwsh
+        run: |
+          $hash = (Get-FileHash -Algorithm SHA256 -Path "NetcrazeProfiles.exe").Hash.ToLowerInvariant()
+          "$hash  NetcrazeProfiles.exe" | Set-Content -Path "NetcrazeProfiles.exe.sha256" -Encoding ASCII
+          Get-Content "NetcrazeProfiles.exe.sha256"
+          Get-Item "NetcrazeProfiles.exe" | Select-Object Name, Length
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: NetcrazeProfiles-windows
+          path: |
+            NetcrazeProfiles.exe
+            NetcrazeProfiles.exe.sha256
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = "${{ github.ref_name }}"
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag NetcrazeProfiles.exe NetcrazeProfiles.exe.sha256 --clobber
+          } else {
+            gh release create $tag NetcrazeProfiles.exe NetcrazeProfiles.exe.sha256 `
+              --title "Netcraze Profiles $tag" `
+              --generate-notes
+          }
