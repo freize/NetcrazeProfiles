@@ -165,6 +165,7 @@ namespace NetcrazeProfiles
         public static string TokenLabel { get { return T("Token (X-NDMA-TKN):", "Токен (X-NDMA-TKN):"); } }
         public static string OrLogin { get { return T("or Login:", "или Логин:"); } }
         public static string AndPassword { get { return T("and Password:", "и Пароль:"); } }
+        public static string PasswordShort { get { return T("Password:", "Пароль:"); } }
         public static string LoadFromRouter { get { return T("Load from router", "Загрузить с роутера"); } }
         public static string Loading { get { return T("Loading...", "Загрузка..."); } }
         public static string PrimaryPolicy { get { return T("Primary policy:", "Основная политика:"); } }
@@ -505,6 +506,740 @@ namespace NetcrazeProfiles
         {
             e.ArrowColor = e.Item.Enabled ? _p.MutedText : _p.Separator;
             base.OnRenderArrow(e);
+        }
+    }
+
+    public class ModernFieldHost : Panel
+    {
+        private readonly ThemePalette _p;
+        private readonly Control _child;
+        private bool _focused;
+        private bool _hovered;
+
+        public ModernFieldHost(ThemePalette palette, Control child, int left, int top, int width, int height, Padding innerPad)
+        {
+            _p = palette;
+            _child = child;
+            Left = left;
+            Top = top;
+            Width = width;
+            Height = height;
+            BackColor = palette.Back;
+            DoubleBuffered = true;
+
+            child.BackColor = palette.InputBack;
+            child.ForeColor = palette.Text;
+            child.Left = innerPad.Left;
+            child.Top = innerPad.Top;
+            child.Width = Math.Max(10, width - innerPad.Left - innerPad.Right);
+            if (child is TextBox && ((TextBox)child).Multiline)
+            {
+                child.Height = Math.Max(16, height - innerPad.Top - innerPad.Bottom);
+            }
+
+            Controls.Add(child);
+
+            child.Enter += OnChildEnter;
+            child.Leave += OnChildLeave;
+            child.MouseEnter += OnAnyMouseEnter;
+            child.MouseLeave += OnAnyMouseLeave;
+            MouseEnter += OnAnyMouseEnter;
+            MouseLeave += OnAnyMouseLeave;
+            Click += (s, e) => { if (!_child.Focused) _child.Focus(); };
+        }
+
+        private void OnChildEnter(object sender, EventArgs e) { _focused = true; Invalidate(); }
+        private void OnChildLeave(object sender, EventArgs e) { _focused = false; Invalidate(); }
+        private void OnAnyMouseEnter(object sender, EventArgs e) { _hovered = true; Invalidate(); }
+        private void OnAnyMouseLeave(object sender, EventArgs e)
+        {
+            if (!ClientRectangle.Contains(PointToClient(Cursor.Position)))
+            {
+                _hovered = false;
+                Invalidate();
+            }
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            base.OnPaint(e);
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+
+            Rectangle rect = new Rectangle(0, 0, Width - 1, Height - 1);
+            Color borderColor = _focused
+                ? _p.Accent
+                : (_hovered ? ThemeHelper.Blend(_p.Border, _p.Text, 0.25) : _p.Border);
+
+            using (GraphicsPath path = ThemeHelper.CreateRoundedRect(rect, 5))
+            using (Brush bg = new SolidBrush(_p.InputBack))
+            using (Pen pen = new Pen(borderColor, 1f))
+            {
+                g.FillPath(bg, path);
+                g.DrawPath(pen, path);
+            }
+
+            if (_focused)
+            {
+                using (Pen accentLine = new Pen(_p.Accent, 2f))
+                {
+                    accentLine.StartCap = LineCap.Round;
+                    accentLine.EndCap = LineCap.Round;
+                    g.DrawLine(accentLine, 6, Height - 2, Width - 7, Height - 2);
+                }
+            }
+        }
+    }
+
+    public class ModernButton : Button
+    {
+        private readonly ThemePalette _p;
+        private readonly bool _primary;
+        private bool _hovered;
+        private bool _pressed;
+
+        public ModernButton(ThemePalette palette, bool primary)
+        {
+            _p = palette;
+            _primary = primary;
+            FlatStyle = FlatStyle.Flat;
+            FlatAppearance.BorderSize = 0;
+            Cursor = Cursors.Hand;
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+        }
+
+        protected override void OnMouseEnter(EventArgs e) { _hovered = true; Invalidate(); base.OnMouseEnter(e); }
+        protected override void OnMouseLeave(EventArgs e) { _hovered = false; _pressed = false; Invalidate(); base.OnMouseLeave(e); }
+        protected override void OnMouseDown(MouseEventArgs mevent) { if (mevent.Button == MouseButtons.Left) { _pressed = true; Invalidate(); } base.OnMouseDown(mevent); }
+        protected override void OnMouseUp(MouseEventArgs mevent) { _pressed = false; Invalidate(); base.OnMouseUp(mevent); }
+
+        protected override void OnPaint(PaintEventArgs pevent)
+        {
+            Graphics g = pevent.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.Clear(Parent != null ? Parent.BackColor : _p.Back);
+
+            Color fill;
+            Color border;
+            Color textColor;
+
+            if (!Enabled)
+            {
+                fill = ThemeHelper.Blend(_p.Surface, _p.Back, 0.5);
+                border = _p.Separator;
+                textColor = _p.MutedText;
+            }
+            else if (_primary)
+            {
+                fill = _pressed
+                    ? ThemeHelper.Blend(_p.Accent, Color.Black, 0.14)
+                    : (_hovered ? _p.AccentHover : _p.Accent);
+                border = fill;
+                textColor = _p.AccentText;
+            }
+            else
+            {
+                fill = _pressed
+                    ? _p.HoverBack
+                    : (_hovered ? ThemeHelper.Blend(_p.Surface, _p.Accent, 0.16) : _p.Surface);
+                border = _hovered ? ThemeHelper.Blend(_p.Border, _p.Accent, 0.45) : _p.Border;
+                textColor = _p.Text;
+            }
+
+            Rectangle rect = new Rectangle(0, 0, Width - 1, Height - 1);
+            using (GraphicsPath path = ThemeHelper.CreateRoundedRect(rect, 5))
+            using (Brush bg = new SolidBrush(fill))
+            using (Pen pen = new Pen(border, 1f))
+            {
+                g.FillPath(bg, path);
+                if (!_primary || !Enabled) g.DrawPath(pen, path);
+            }
+
+            if (Focused && ShowFocusCues && Enabled)
+            {
+                Rectangle fr = new Rectangle(2, 2, Width - 5, Height - 5);
+                using (GraphicsPath fp = ThemeHelper.CreateRoundedRect(fr, 4))
+                using (Pen fpen = new Pen(_primary ? _p.AccentText : _p.Accent, 1f))
+                {
+                    fpen.DashStyle = DashStyle.Dot;
+                    g.DrawPath(fpen, fp);
+                }
+            }
+
+            TextRenderer.DrawText(
+                g,
+                Text,
+                Font,
+                ClientRectangle,
+                textColor,
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
+        }
+    }
+
+    public class ModernSelect : Control
+    {
+        private const int ChevronWidth = 30;
+
+        private readonly ThemePalette _p;
+        private readonly bool _editable;
+        private readonly TextBox _edit;
+        private readonly List<object> _items = new List<object>();
+        private readonly ContextMenuStrip _popup;
+
+        private int _selectedIndex = -1;
+        private bool _hovered;
+        private bool _chevHovered;
+        private bool _dropped;
+        private bool _suppressTextChange;
+
+        public int MinDropDownWidth { get; set; }
+        public List<object> Items { get { return _items; } }
+
+        public int SelectedIndex
+        {
+            get { return _selectedIndex; }
+            set
+            {
+                if (value >= 0 && value < _items.Count)
+                {
+                    _selectedIndex = value;
+                    string s = Convert.ToString(_items[value]) ?? "";
+                    if (_editable && _edit != null)
+                    {
+                        _suppressTextChange = true;
+                        _edit.Text = s;
+                        _suppressTextChange = false;
+                    }
+                    base.Text = s;
+                }
+                else
+                {
+                    _selectedIndex = -1;
+                }
+                Invalidate();
+            }
+        }
+
+        public object SelectedItem
+        {
+            get { return (_selectedIndex >= 0 && _selectedIndex < _items.Count) ? _items[_selectedIndex] : null; }
+            set
+            {
+                if (value == null)
+                {
+                    _selectedIndex = -1;
+                    Invalidate();
+                    return;
+                }
+                int idx = _items.IndexOf(value);
+                if (idx >= 0) SelectedIndex = idx;
+                else
+                {
+                    _selectedIndex = -1;
+                    Text = Convert.ToString(value) ?? "";
+                }
+            }
+        }
+
+        public override string Text
+        {
+            get { return (_editable && _edit != null) ? _edit.Text : base.Text; }
+            set
+            {
+                string val = value ?? "";
+                base.Text = val;
+                if (_editable && _edit != null)
+                {
+                    _suppressTextChange = true;
+                    _edit.Text = val;
+                    _suppressTextChange = false;
+                }
+                int match = -1;
+                for (int i = 0; i < _items.Count; i++)
+                {
+                    if (string.Equals(Convert.ToString(_items[i]), val, StringComparison.Ordinal))
+                    {
+                        match = i;
+                        break;
+                    }
+                }
+                _selectedIndex = match;
+                Invalidate();
+            }
+        }
+
+        public ModernSelect(ThemePalette palette, bool editable)
+        {
+            _p = palette;
+            _editable = editable;
+            DoubleBuffered = true;
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw | ControlStyles.Selectable, true);
+            BackColor = palette.Back;
+            ForeColor = palette.Text;
+            Cursor = editable ? Cursors.Default : Cursors.Hand;
+
+            _popup = new ContextMenuStrip();
+            _popup.Renderer = new ModernMenuRenderer(palette);
+            _popup.ShowImageMargin = false;
+            _popup.ShowCheckMargin = true;
+            _popup.Padding = new Padding(2, 4, 2, 4);
+            _popup.MaximumSize = new Size(560, 280);
+            _popup.Opening += (s, e) => ThemeHelper.ApplyWindowChrome(_popup.Handle, _p.IsDark);
+            _popup.Closed += (s, e) => { _dropped = false; Invalidate(); };
+
+            if (_editable)
+            {
+                _edit = new TextBox
+                {
+                    BorderStyle = BorderStyle.None,
+                    BackColor = palette.InputBack,
+                    ForeColor = palette.Text,
+                    Font = Font
+                };
+                _edit.TextChanged += OnEditTextChanged;
+                _edit.Enter += (s, e) => Invalidate();
+                _edit.Leave += (s, e) => Invalidate();
+                _edit.KeyDown += (s, e) =>
+                {
+                    if (e.KeyCode == Keys.Down && e.Alt)
+                    {
+                        e.Handled = true;
+                        e.SuppressKeyPress = true;
+                        OpenPopup();
+                    }
+                };
+                _edit.MouseEnter += (s, e) => { _hovered = true; Invalidate(); };
+                _edit.MouseLeave += (s, e) => UpdateHover();
+                Controls.Add(_edit);
+            }
+        }
+
+        protected override void OnFontChanged(EventArgs e)
+        {
+            base.OnFontChanged(e);
+            if (_edit != null) _edit.Font = Font;
+            _popup.Font = Font;
+            LayoutEdit();
+        }
+
+        protected override void OnResize(EventArgs e)
+        {
+            base.OnResize(e);
+            LayoutEdit();
+        }
+
+        private void LayoutEdit()
+        {
+            if (_edit == null) return;
+            _edit.Left = 9;
+            _edit.Width = Math.Max(20, Width - ChevronWidth - 12);
+            _edit.Top = Math.Max(2, (Height - _edit.PreferredHeight) / 2);
+        }
+
+        private void OnEditTextChanged(object sender, EventArgs e)
+        {
+            if (_suppressTextChange) return;
+            base.Text = _edit.Text;
+            int match = -1;
+            for (int i = 0; i < _items.Count; i++)
+            {
+                if (string.Equals(Convert.ToString(_items[i]), _edit.Text, StringComparison.Ordinal))
+                {
+                    match = i;
+                    break;
+                }
+            }
+            _selectedIndex = match;
+        }
+
+        private Rectangle ChevronRect
+        {
+            get { return new Rectangle(Width - ChevronWidth, 1, ChevronWidth - 1, Height - 2); }
+        }
+
+        private void UpdateHover()
+        {
+            Point pt = PointToClient(Cursor.Position);
+            bool inside = ClientRectangle.Contains(pt);
+            bool chev = inside && ChevronRect.Contains(pt);
+            if (_hovered != inside || _chevHovered != chev)
+            {
+                _hovered = inside;
+                _chevHovered = chev;
+                Invalidate();
+            }
+        }
+
+        protected override void OnMouseEnter(EventArgs e) { UpdateHover(); base.OnMouseEnter(e); }
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            UpdateHover();
+            if (_editable) Cursor = ChevronRect.Contains(e.Location) ? Cursors.Hand : Cursors.Default;
+            base.OnMouseMove(e);
+        }
+        protected override void OnMouseLeave(EventArgs e)
+        {
+            UpdateHover();
+            base.OnMouseLeave(e);
+        }
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            base.OnMouseDown(e);
+            if (e.Button != MouseButtons.Left) return;
+            if (!_editable || ChevronRect.Contains(e.Location))
+            {
+                Focus();
+                if (_dropped) _popup.Close();
+                else OpenPopup();
+            }
+            else if (_edit != null)
+            {
+                _edit.Focus();
+            }
+        }
+
+        protected override void OnGotFocus(EventArgs e) { Invalidate(); base.OnGotFocus(e); }
+        protected override void OnLostFocus(EventArgs e) { Invalidate(); base.OnLostFocus(e); }
+
+        protected override bool IsInputKey(Keys keyData)
+        {
+            if (keyData == Keys.Down || keyData == Keys.Up || keyData == Keys.Enter || keyData == Keys.Space)
+                return !_editable;
+            return base.IsInputKey(keyData);
+        }
+
+        protected override void OnKeyDown(KeyEventArgs e)
+        {
+            base.OnKeyDown(e);
+            if (!_editable)
+            {
+                if (e.KeyCode == Keys.Space || e.KeyCode == Keys.Enter || (e.KeyCode == Keys.Down && e.Alt))
+                {
+                    e.Handled = true;
+                    OpenPopup();
+                }
+                else if (e.KeyCode == Keys.Down && _selectedIndex < _items.Count - 1)
+                {
+                    SelectedIndex = _selectedIndex + 1;
+                    e.Handled = true;
+                }
+                else if (e.KeyCode == Keys.Up && _selectedIndex > 0)
+                {
+                    SelectedIndex = _selectedIndex - 1;
+                    e.Handled = true;
+                }
+            }
+        }
+
+        private void OpenPopup()
+        {
+            if (_items.Count == 0) return;
+
+            _popup.Items.Clear();
+            _popup.Renderer = new ModernMenuRenderer(_p);
+            _popup.Font = Font;
+
+            int minW = Math.Max(Width, MinDropDownWidth);
+            for (int i = 0; i < _items.Count; i++)
+            {
+                int idx = i;
+                string label = Convert.ToString(_items[i]) ?? "";
+                ToolStripMenuItem mi = new ToolStripMenuItem(label);
+                mi.Checked = (i == _selectedIndex);
+                mi.Font = (i == _selectedIndex) ? new Font(Font, FontStyle.Bold) : Font;
+                mi.Padding = new Padding(4, 3, 12, 3);
+                mi.Click += (s, e) => SelectedIndex = idx;
+                _popup.Items.Add(mi);
+
+                int w = TextRenderer.MeasureText(label, mi.Font).Width + 54;
+                if (w > minW) minW = w;
+            }
+            _popup.MinimumSize = new Size(Math.Min(minW, 540), 0);
+            _dropped = true;
+            Invalidate();
+            _popup.Show(this, new Point(0, Height + 2));
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.Clear(Parent != null ? Parent.BackColor : _p.Back);
+
+            bool hasFocus = Focused || (_edit != null && _edit.Focused) || _dropped;
+            Color borderColor = hasFocus
+                ? _p.Accent
+                : (_hovered ? ThemeHelper.Blend(_p.Border, _p.Text, 0.25) : _p.Border);
+
+            Rectangle rect = new Rectangle(0, 0, Width - 1, Height - 1);
+            using (GraphicsPath path = ThemeHelper.CreateRoundedRect(rect, 5))
+            using (Brush bg = new SolidBrush(_p.InputBack))
+            using (Pen pen = new Pen(borderColor, 1f))
+            {
+                g.FillPath(bg, path);
+                g.DrawPath(pen, path);
+            }
+
+            // Subtle hover highlight on chevron area
+            if (_chevHovered || _dropped || (!_editable && _hovered))
+            {
+                Rectangle cr = new Rectangle(Width - ChevronWidth + 1, 2, ChevronWidth - 3, Height - 4);
+                using (GraphicsPath cp = ThemeHelper.CreateRoundedRect(cr, 4))
+                using (Brush hb = new SolidBrush(_p.HoverBack))
+                {
+                    g.FillPath(hb, cp);
+                }
+            }
+
+            if (_editable)
+            {
+                using (Pen div = new Pen(_p.Separator, 1f))
+                {
+                    g.DrawLine(div, Width - ChevronWidth, 6, Width - ChevronWidth, Height - 7);
+                }
+            }
+
+            // Crisp chevron arrow
+            float cx = Width - (ChevronWidth * 0.5f);
+            float cy = Height * 0.5f;
+            Color chevColor = (_chevHovered || _dropped || hasFocus) ? _p.Text : _p.MutedText;
+            using (Pen cpen = new Pen(chevColor, 1.5f))
+            {
+                cpen.StartCap = LineCap.Round;
+                cpen.EndCap = LineCap.Round;
+                cpen.LineJoin = LineJoin.Round;
+                PointF[] pts = _dropped
+                    ? new PointF[] { new PointF(cx - 4f, cy + 1.8f), new PointF(cx, cy - 2.2f), new PointF(cx + 4f, cy + 1.8f) }
+                    : new PointF[] { new PointF(cx - 4f, cy - 1.5f), new PointF(cx, cy + 2.5f), new PointF(cx + 4f, cy - 1.5f) };
+                g.DrawLines(cpen, pts);
+            }
+
+            // Read-only selected text
+            if (!_editable)
+            {
+                string display = SelectedItem != null ? (Convert.ToString(SelectedItem) ?? "") : base.Text;
+                Rectangle tr = new Rectangle(10, 0, Math.Max(0, Width - ChevronWidth - 12), Height);
+                TextRenderer.DrawText(
+                    g,
+                    display,
+                    Font,
+                    tr,
+                    string.IsNullOrEmpty(display) ? _p.MutedText : _p.Text,
+                    TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+            }
+
+            // Windows 11 bottom accent line on focus / open
+            if (hasFocus)
+            {
+                using (Pen accentLine = new Pen(_p.Accent, 2f))
+                {
+                    accentLine.StartCap = LineCap.Round;
+                    accentLine.EndCap = LineCap.Round;
+                    g.DrawLine(accentLine, 6, Height - 2, Width - 7, Height - 2);
+                }
+            }
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                _popup.Dispose();
+            }
+            base.Dispose(disposing);
+        }
+    }
+
+    public class ModernNumberBox : Control
+    {
+        private const int BtnW = 24;
+
+        private readonly ThemePalette _p;
+        private readonly TextBox _edit;
+        private int _min = 2;
+        private int _max = 60;
+        private int _value = 5;
+        private bool _hovered;
+        private int _hoverPart; // 0 none, 1 minus, 2 plus
+
+        public int Minimum { get { return _min; } set { _min = value; Value = _value; } }
+        public int Maximum { get { return _max; } set { _max = value; Value = _value; } }
+
+        public int Value
+        {
+            get
+            {
+                int parsed;
+                if (int.TryParse(_edit.Text.Trim(), out parsed)) _value = Clamp(parsed);
+                return _value;
+            }
+            set
+            {
+                _value = Clamp(value);
+                _edit.Text = _value.ToString(CultureInfo.InvariantCulture);
+                Invalidate();
+            }
+        }
+
+        public ModernNumberBox(ThemePalette palette)
+        {
+            _p = palette;
+            DoubleBuffered = true;
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+            BackColor = palette.Back;
+            ForeColor = palette.Text;
+
+            _edit = new TextBox
+            {
+                BorderStyle = BorderStyle.None,
+                BackColor = palette.InputBack,
+                ForeColor = palette.Text,
+                TextAlign = HorizontalAlignment.Center,
+                Text = _value.ToString(CultureInfo.InvariantCulture)
+            };
+            _edit.Enter += (s, e) => Invalidate();
+            _edit.Leave += (s, e) => { Value = Value; Invalidate(); };
+            _edit.KeyDown += (s, e) =>
+            {
+                if (e.KeyCode == Keys.Up) { Value = Value + 1; e.Handled = true; }
+                else if (e.KeyCode == Keys.Down) { Value = Value - 1; e.Handled = true; }
+            };
+            _edit.MouseEnter += (s, e) => { _hovered = true; Invalidate(); };
+            _edit.MouseLeave += (s, e) => UpdateHover();
+            Controls.Add(_edit);
+        }
+
+        private int Clamp(int v)
+        {
+            if (v < _min) return _min;
+            if (v > _max) return _max;
+            return v;
+        }
+
+        protected override void OnFontChanged(EventArgs e)
+        {
+            base.OnFontChanged(e);
+            _edit.Font = Font;
+            LayoutEdit();
+        }
+
+        protected override void OnResize(EventArgs e)
+        {
+            base.OnResize(e);
+            LayoutEdit();
+        }
+
+        private void LayoutEdit()
+        {
+            _edit.Left = BtnW + 2;
+            _edit.Width = Math.Max(20, Width - BtnW * 2 - 4);
+            _edit.Top = Math.Max(2, (Height - _edit.PreferredHeight) / 2);
+        }
+
+        private Rectangle MinusRect { get { return new Rectangle(1, 1, BtnW, Height - 2); } }
+        private Rectangle PlusRect { get { return new Rectangle(Width - BtnW - 1, 1, BtnW, Height - 2); } }
+
+        private void UpdateHover()
+        {
+            Point pt = PointToClient(Cursor.Position);
+            bool inside = ClientRectangle.Contains(pt);
+            int part = 0;
+            if (inside)
+            {
+                if (MinusRect.Contains(pt)) part = 1;
+                else if (PlusRect.Contains(pt)) part = 2;
+            }
+            if (_hovered != inside || _hoverPart != part)
+            {
+                _hovered = inside;
+                _hoverPart = part;
+                Cursor = part != 0 ? Cursors.Hand : Cursors.Default;
+                Invalidate();
+            }
+        }
+
+        protected override void OnMouseEnter(EventArgs e) { UpdateHover(); base.OnMouseEnter(e); }
+        protected override void OnMouseMove(MouseEventArgs e) { UpdateHover(); base.OnMouseMove(e); }
+        protected override void OnMouseLeave(EventArgs e) { UpdateHover(); base.OnMouseLeave(e); }
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            base.OnMouseDown(e);
+            if (e.Button != MouseButtons.Left) return;
+            if (MinusRect.Contains(e.Location)) Value = Value - 1;
+            else if (PlusRect.Contains(e.Location)) Value = Value + 1;
+            else _edit.Focus();
+        }
+
+        protected override void OnMouseWheel(MouseEventArgs e)
+        {
+            base.OnMouseWheel(e);
+            Value = Value + (e.Delta > 0 ? 1 : -1);
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.Clear(Parent != null ? Parent.BackColor : _p.Back);
+
+            bool hasFocus = _edit.Focused;
+            Color borderColor = hasFocus
+                ? _p.Accent
+                : (_hovered ? ThemeHelper.Blend(_p.Border, _p.Text, 0.25) : _p.Border);
+
+            Rectangle rect = new Rectangle(0, 0, Width - 1, Height - 1);
+            using (GraphicsPath path = ThemeHelper.CreateRoundedRect(rect, 5))
+            using (Brush bg = new SolidBrush(_p.InputBack))
+            using (Pen pen = new Pen(borderColor, 1f))
+            {
+                g.FillPath(bg, path);
+                g.DrawPath(pen, path);
+            }
+
+            if (_hoverPart == 1)
+            {
+                Rectangle r = new Rectangle(2, 2, BtnW - 2, Height - 4);
+                using (GraphicsPath hp = ThemeHelper.CreateRoundedRect(r, 4))
+                using (Brush hb = new SolidBrush(_p.HoverBack)) g.FillPath(hb, hp);
+            }
+            else if (_hoverPart == 2)
+            {
+                Rectangle r = new Rectangle(Width - BtnW, 2, BtnW - 2, Height - 4);
+                using (GraphicsPath hp = ThemeHelper.CreateRoundedRect(r, 4))
+                using (Brush hb = new SolidBrush(_p.HoverBack)) g.FillPath(hb, hp);
+            }
+
+            using (Pen div = new Pen(_p.Separator, 1f))
+            {
+                g.DrawLine(div, BtnW + 1, 6, BtnW + 1, Height - 7);
+                g.DrawLine(div, Width - BtnW - 1, 6, Width - BtnW - 1, Height - 7);
+            }
+
+            // Crisp minus and plus glyphs
+            float cy = Height * 0.5f;
+            float mcx = MinusRect.X + MinusRect.Width * 0.5f;
+            float pcx = PlusRect.X + PlusRect.Width * 0.5f;
+            using (Pen mpen = new Pen(_hoverPart == 1 ? _p.Text : _p.MutedText, 1.5f))
+            using (Pen ppen = new Pen(_hoverPart == 2 ? _p.Text : _p.MutedText, 1.5f))
+            {
+                mpen.StartCap = LineCap.Round; mpen.EndCap = LineCap.Round;
+                ppen.StartCap = LineCap.Round; ppen.EndCap = LineCap.Round;
+                g.DrawLine(mpen, mcx - 4f, cy, mcx + 4f, cy);
+                g.DrawLine(ppen, pcx - 4f, cy, pcx + 4f, cy);
+                g.DrawLine(ppen, pcx, cy - 4f, pcx, cy + 4f);
+            }
+
+            if (hasFocus)
+            {
+                using (Pen accentLine = new Pen(_p.Accent, 2f))
+                {
+                    accentLine.StartCap = LineCap.Round;
+                    accentLine.EndCap = LineCap.Round;
+                    g.DrawLine(accentLine, 6, Height - 2, Width - 7, Height - 2);
+                }
+            }
         }
     }
 
@@ -1134,18 +1869,18 @@ namespace NetcrazeProfiles
         private TextBox _txtToken;
         private TextBox _txtLogin;
         private TextBox _txtPassword;
-        private ComboBox _cmbPolicy;
-        private ComboBox _cmbDevice;
-        private ComboBox _cmbLang;
-        private Button _btnLoad;
+        private ModernSelect _cmbPolicy;
+        private ModernSelect _cmbDevice;
+        private ModernSelect _cmbLang;
+        private ModernButton _btnLoad;
         private Label _lblLoadStatus;
         private CheckBox _chkAuto;
         private CheckBox _chkSaveRouter;
         private CheckBox _chkNotify;
         private TextBox _txtProcesses;
-        private NumericUpDown _numPoll;
-        private Button _btnOk;
-        private Button _btnCancel;
+        private ModernNumberBox _numPoll;
+        private ModernButton _btnOk;
+        private ModernButton _btnCancel;
 
         private readonly AppConfig _cfg;
         private readonly ThemePalette _palette;
@@ -1163,7 +1898,7 @@ namespace NetcrazeProfiles
             MaximizeBox = false;
             MinimizeBox = false;
             StartPosition = FormStartPosition.CenterScreen;
-            ClientSize = new Size(512, 520);
+            AutoScaleMode = AutoScaleMode.None;
             Font = new Font("Segoe UI", 9.25f);
             BackColor = _palette.Back;
             ForeColor = _palette.Text;
@@ -1178,147 +1913,228 @@ namespace NetcrazeProfiles
             ThemeHelper.ApplyWindowChrome(Handle, _palette.IsDark);
         }
 
-        private void StyleButton(Button b, bool primary)
+        private ModernFieldHost WrapTextBox(TextBox tb, int left, int top, int width, int height)
         {
-            b.FlatStyle = FlatStyle.Flat;
-            b.Cursor = Cursors.Hand;
-            if (primary)
-            {
-                b.BackColor = _palette.Accent;
-                b.ForeColor = _palette.AccentText;
-                b.FlatAppearance.BorderSize = 0;
-                b.FlatAppearance.MouseOverBackColor = _palette.AccentHover;
-            }
-            else
-            {
-                b.BackColor = _palette.Surface;
-                b.ForeColor = _palette.Text;
-                b.FlatAppearance.BorderColor = _palette.Border;
-                b.FlatAppearance.BorderSize = 1;
-                b.FlatAppearance.MouseOverBackColor = _palette.HoverBack;
-            }
+            tb.BorderStyle = BorderStyle.None;
+            return new ModernFieldHost(_palette, tb, left, top, width, height, new Padding(9, 6, 9, 5));
         }
 
-        private void StyleInput(Control c)
+        private Panel MakeSeparator(int x, int y, int width)
         {
-            c.BackColor = _palette.InputBack;
-            c.ForeColor = _palette.Text;
+            return new Panel { Left = x, Top = y, Width = width, Height = 1, BackColor = _palette.Separator };
         }
 
         private void BuildUi()
         {
-            int labelX = 20;
-            int inputX = 172;
-            int inputW = 320;
-            int y = 18;
+            const int padX = 20;
+            const int labelW = 158;
+            const int inputX = padX + labelW + 10;
+            const int inputW = 372;
+            const int fullW = (inputX + inputW) - padX;
+            const int formW = fullW + padX * 2;
+            const int rowH = 30;
+            const int rowStep = 37;
 
-            Controls.Add(MakeLabel(L.RouterUrl, labelX, y + 3));
-            _txtUrl = new TextBox { Left = inputX, Top = y, Width = inputW, BorderStyle = BorderStyle.FixedSingle };
-            StyleInput(_txtUrl);
-            Controls.Add(_txtUrl);
-            y += 32;
+            int y = 16;
 
-            Controls.Add(MakeLabel(L.TokenLabel, labelX, y + 3));
-            _txtToken = new TextBox { Left = inputX, Top = y, Width = inputW, UseSystemPasswordChar = true, BorderStyle = BorderStyle.FixedSingle };
-            StyleInput(_txtToken);
-            Controls.Add(_txtToken);
-            y += 32;
+            // --- Connection section ---
+            Controls.Add(MakeLabel(L.RouterUrl, padX, y + 5, labelW));
+            _txtUrl = new TextBox();
+            Controls.Add(WrapTextBox(_txtUrl, inputX, y, inputW, rowH));
+            y += rowStep;
 
-            Controls.Add(MakeLabel(L.OrLogin, labelX, y + 3));
-            _txtLogin = new TextBox { Left = inputX, Top = y, Width = inputW, BorderStyle = BorderStyle.FixedSingle };
-            StyleInput(_txtLogin);
-            Controls.Add(_txtLogin);
-            y += 32;
+            Controls.Add(MakeLabel(L.TokenLabel, padX, y + 5, labelW));
+            _txtToken = new TextBox { UseSystemPasswordChar = true };
+            Controls.Add(WrapTextBox(_txtToken, inputX, y, inputW, rowH));
+            y += rowStep;
 
-            Controls.Add(MakeLabel(L.AndPassword, labelX, y + 3));
-            _txtPassword = new TextBox { Left = inputX, Top = y, Width = inputW, UseSystemPasswordChar = true, BorderStyle = BorderStyle.FixedSingle };
-            StyleInput(_txtPassword);
-            Controls.Add(_txtPassword);
-            y += 34;
+            // Login + Password side-by-side for a compact window that fits all screens
+            const int loginW = 140;
+            const int passLabelW = 70;
+            const int passGap = 12;
+            const int passInputX = inputX + loginW + passGap + passLabelW;
+            const int passInputW = inputW - loginW - passGap - passLabelW;
 
-            _btnLoad = new Button { Text = L.LoadFromRouter, Left = inputX, Top = y, Width = 166, Height = 29 };
-            StyleButton(_btnLoad, false);
+            Controls.Add(MakeLabel(L.OrLogin, padX, y + 5, labelW));
+            _txtLogin = new TextBox();
+            Controls.Add(WrapTextBox(_txtLogin, inputX, y, loginW, rowH));
+
+            Label lblPass = new Label
+            {
+                Text = L.PasswordShort,
+                Left = inputX + loginW + passGap,
+                Top = y + 5,
+                Width = passLabelW,
+                Height = 20,
+                ForeColor = _palette.Text,
+                TextAlign = ContentAlignment.TopRight
+            };
+            lblPass.Width = passLabelW - 6;
+            Controls.Add(lblPass);
+
+            _txtPassword = new TextBox { UseSystemPasswordChar = true };
+            Controls.Add(WrapTextBox(_txtPassword, passInputX, y, passInputW, rowH));
+            y += rowStep + 2;
+
+            _btnLoad = new ModernButton(_palette, false)
+            {
+                Text = L.LoadFromRouter,
+                Left = inputX,
+                Top = y,
+                Width = 176,
+                Height = 30
+            };
             _btnLoad.Click += async (s, e) => await LoadFromRouterAsync();
             Controls.Add(_btnLoad);
 
-            _lblLoadStatus = new Label { Left = inputX + 176, Top = y + 6, Width = 148, Height = 20, ForeColor = _palette.MutedText };
+            _lblLoadStatus = new Label
+            {
+                Left = inputX + 188,
+                Top = y + 6,
+                Width = inputW - 188,
+                Height = 20,
+                ForeColor = _palette.MutedText
+            };
             Controls.Add(_lblLoadStatus);
-            y += 38;
+            y += 42;
 
-            Controls.Add(MakeLabel(L.PrimaryPolicy, labelX, y + 3));
-            _cmbPolicy = new ComboBox { Left = inputX, Top = y, Width = inputW, DropDownStyle = ComboBoxStyle.DropDown, FlatStyle = FlatStyle.Flat };
-            StyleInput(_cmbPolicy);
+            Controls.Add(MakeSeparator(padX, y, fullW));
+            y += 14;
+
+            // --- Policy, device & language ---
+            Controls.Add(MakeLabel(L.PrimaryPolicy, padX, y + 6, labelW));
+            _cmbPolicy = new ModernSelect(_palette, true) { Left = inputX, Top = y, Width = inputW, Height = rowH, MinDropDownWidth = inputW };
             Controls.Add(_cmbPolicy);
-            y += 32;
+            y += rowStep;
 
-            Controls.Add(MakeLabel(L.PrimaryDevice, labelX, y + 3));
-            _cmbDevice = new ComboBox { Left = inputX, Top = y, Width = inputW, DropDownStyle = ComboBoxStyle.DropDown, FlatStyle = FlatStyle.Flat };
-            StyleInput(_cmbDevice);
+            Controls.Add(MakeLabel(L.PrimaryDevice, padX, y + 6, labelW));
+            _cmbDevice = new ModernSelect(_palette, true) { Left = inputX, Top = y, Width = inputW, Height = rowH, MinDropDownWidth = Math.Max(inputW, 420) };
             Controls.Add(_cmbDevice);
-            y += 32;
+            y += rowStep;
 
-            Controls.Add(MakeLabel(L.LanguageLabel, labelX, y + 3));
-            _cmbLang = new ComboBox { Left = inputX, Top = y, Width = inputW, DropDownStyle = ComboBoxStyle.DropDownList, FlatStyle = FlatStyle.Flat };
+            Controls.Add(MakeLabel(L.LanguageLabel, padX, y + 6, labelW));
+            _cmbLang = new ModernSelect(_palette, false) { Left = inputX, Top = y, Width = inputW, Height = rowH, MinDropDownWidth = inputW };
             _cmbLang.Items.Add("English");
             _cmbLang.Items.Add("Русский");
             _cmbLang.Items.Add("Auto (Windows)");
-            StyleInput(_cmbLang);
             Controls.Add(_cmbLang);
-            y += 36;
+            y += rowStep + 4;
 
-            _chkAuto = new CheckBox { Text = L.AutoSwitchCheck, Left = labelX, Top = y, Width = 472, ForeColor = _palette.Text };
+            Controls.Add(MakeSeparator(padX, y, fullW));
+            y += 14;
+
+            // --- Automation & options ---
+            _chkAuto = new CheckBox
+            {
+                Text = L.AutoSwitchCheck,
+                Left = padX,
+                Top = y,
+                Width = fullW,
+                Height = 22,
+                ForeColor = _palette.Text
+            };
             Controls.Add(_chkAuto);
             y += 28;
 
-            Controls.Add(MakeLabel(L.ProcessesLabel, labelX, y + 3));
-            _txtProcesses = new TextBox { Left = inputX, Top = y, Width = inputW, Height = 46, Multiline = true, BorderStyle = BorderStyle.FixedSingle };
-            StyleInput(_txtProcesses);
-            Controls.Add(_txtProcesses);
-            y += 56;
+            Controls.Add(MakeLabel(L.ProcessesLabel, padX, y + 6, labelW));
+            _txtProcesses = new TextBox { Multiline = true };
+            Controls.Add(WrapTextBox(_txtProcesses, inputX, y, inputW, 46));
+            y += 54;
 
-            Controls.Add(MakeLabel(L.PollLabel, labelX, y + 3));
-            _numPoll = new NumericUpDown { Left = inputX, Top = y, Width = 72, Minimum = 2, Maximum = 60, Value = 5, BorderStyle = BorderStyle.FixedSingle };
-            StyleInput(_numPoll);
+            Controls.Add(MakeLabel(L.PollLabel, padX, y + 6, labelW));
+            _numPoll = new ModernNumberBox(_palette) { Left = inputX, Top = y, Width = 96, Height = rowH, Minimum = 2, Maximum = 60, Value = 5 };
             Controls.Add(_numPoll);
-            y += 34;
+            y += rowStep;
 
-            _chkSaveRouter = new CheckBox { Text = L.SaveRouterCheck, Left = labelX, Top = y, Width = 472, ForeColor = _palette.Text };
+            _chkSaveRouter = new CheckBox
+            {
+                Text = L.SaveRouterCheck,
+                Left = padX,
+                Top = y,
+                Width = fullW,
+                Height = 22,
+                ForeColor = _palette.Text
+            };
             Controls.Add(_chkSaveRouter);
-            y += 26;
+            y += 24;
 
-            _chkNotify = new CheckBox { Text = L.NotifyCheck, Left = labelX, Top = y, Width = 472, ForeColor = _palette.Text };
+            _chkNotify = new CheckBox
+            {
+                Text = L.NotifyCheck,
+                Left = padX,
+                Top = y,
+                Width = fullW,
+                Height = 22,
+                ForeColor = _palette.Text
+            };
             Controls.Add(_chkNotify);
-            y += 34;
+            y += 28;
 
+            Font noteFont = new Font("Segoe UI", 8.25f);
+            int noteHeight = TextRenderer.MeasureText(
+                L.SecurityNote,
+                noteFont,
+                new Size(fullW, 200),
+                TextFormatFlags.WordBreak).Height + 4;
             Label note = new Label
             {
                 Text = L.SecurityNote,
-                Left = labelX,
+                Left = padX,
                 Top = y,
-                Width = 472,
-                Height = 32,
+                Width = fullW,
+                Height = noteHeight,
                 ForeColor = _palette.MutedText,
-                Font = new Font("Segoe UI", 8.2f)
+                Font = noteFont
             };
             Controls.Add(note);
-            y += 40;
+            y += noteHeight + 12;
 
-            _btnOk = new Button { Text = L.Save, Left = 304, Top = y, Width = 90, Height = 31, DialogResult = DialogResult.None };
-            StyleButton(_btnOk, true);
+            // --- Footer action bar ---
+            Panel footer = new Panel
+            {
+                Left = 0,
+                Top = y,
+                Width = formW,
+                Height = 56,
+                BackColor = _palette.Surface
+            };
+            footer.Controls.Add(new Panel { Left = 0, Top = 0, Width = formW, Height = 1, BackColor = _palette.Separator });
+
+            _btnCancel = new ModernButton(_palette, false)
+            {
+                Text = L.Cancel,
+                Left = formW - padX - 96,
+                Top = 12,
+                Width = 96,
+                Height = 32,
+                DialogResult = DialogResult.Cancel
+            };
+
+            _btnOk = new ModernButton(_palette, true)
+            {
+                Text = L.Save,
+                Left = _btnCancel.Left - 10 - 104,
+                Top = 12,
+                Width = 104,
+                Height = 32,
+                DialogResult = DialogResult.None
+            };
             _btnOk.Click += OnSaveClick;
 
-            _btnCancel = new Button { Text = L.Cancel, Left = 402, Top = y, Width = 90, Height = 31, DialogResult = DialogResult.Cancel };
-            StyleButton(_btnCancel, false);
+            footer.Controls.Add(_btnOk);
+            footer.Controls.Add(_btnCancel);
+            Controls.Add(footer);
 
-            Controls.Add(_btnOk);
-            Controls.Add(_btnCancel);
             AcceptButton = _btnOk;
             CancelButton = _btnCancel;
+
+            // Compute exact client size after laying out all controls so nothing ever clips
+            ClientSize = new Size(formW, footer.Bottom);
         }
 
-        private Label MakeLabel(string text, int x, int y)
+        private Label MakeLabel(string text, int x, int y, int width)
         {
-            return new Label { Text = text, Left = x, Top = y, Width = 148, Height = 20, ForeColor = _palette.Text };
+            return new Label { Text = text, Left = x, Top = y, Width = width, Height = 20, ForeColor = _palette.Text };
         }
 
         private void LoadFromConfig()
