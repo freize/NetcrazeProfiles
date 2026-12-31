@@ -934,11 +934,21 @@ namespace NetcrazeProfiles
 
         private void OpenPopup()
         {
-            if (_items.Count == 0) return;
-
             _popup.Items.Clear();
             _popup.Renderer = new ModernMenuRenderer(_p);
             _popup.Font = Font;
+
+            if (_items.Count == 0)
+            {
+                ToolStripMenuItem empty = new ToolStripMenuItem(L.EmptyDevices) { Enabled = false };
+                empty.Padding = new Padding(4, 3, 12, 3);
+                _popup.Items.Add(empty);
+                _popup.MinimumSize = new Size(Math.Max(Width, MinDropDownWidth), 0);
+                _dropped = true;
+                Invalidate();
+                _popup.Show(this, new Point(0, Height + 2));
+                return;
+            }
 
             int minW = Math.Max(Width, MinDropDownWidth);
             for (int i = 0; i < _items.Count; i++)
@@ -1347,6 +1357,8 @@ namespace NetcrazeProfiles
         {
             get
             {
+                if (string.IsNullOrEmpty(Id))
+                    return string.IsNullOrWhiteSpace(Description) ? L.DefaultPolicy : Description;
                 if (!string.IsNullOrWhiteSpace(Description) && !string.Equals(Description, Id, StringComparison.OrdinalIgnoreCase))
                     return Description + " (" + Id + ")";
                 return Id;
@@ -1884,13 +1896,25 @@ namespace NetcrazeProfiles
 
         private readonly AppConfig _cfg;
         private readonly ThemePalette _palette;
+        private readonly bool _skipAutoLoad;
         private List<PolicyInfo> _policies = new List<PolicyInfo>();
         private List<HostInfo> _hosts = new List<HostInfo>();
 
+        public List<PolicyInfo> LoadedPolicies { get { return _policies; } }
+        public List<HostInfo> LoadedHosts { get { return _hosts; } }
+
         public SettingsForm(AppConfig cfg)
+            : this(cfg, null, null, false)
+        {
+        }
+
+        public SettingsForm(AppConfig cfg, List<PolicyInfo> cachedPolicies, List<HostInfo> cachedHosts, bool skipAutoLoad)
         {
             _cfg = cfg;
             _palette = ThemeHelper.GetPalette(false);
+            _skipAutoLoad = skipAutoLoad;
+            if (cachedPolicies != null) _policies = new List<PolicyInfo>(cachedPolicies);
+            if (cachedHosts != null) _hosts = new List<HostInfo>(cachedHosts);
 
             Text = L.SettingsTitle;
             Icon = IconFactory.LoadAppIcon();
@@ -1905,6 +1929,18 @@ namespace NetcrazeProfiles
 
             BuildUi();
             LoadFromConfig();
+        }
+
+        protected override async void OnShown(EventArgs e)
+        {
+            base.OnShown(e);
+            if (_skipAutoLoad) return;
+            bool hasAuth = !string.IsNullOrWhiteSpace(_txtToken.Text) ||
+                           (!string.IsNullOrWhiteSpace(_txtLogin.Text) && !string.IsNullOrEmpty(_txtPassword.Text));
+            if (hasAuth && !string.IsNullOrWhiteSpace(_txtUrl.Text) && (_policies.Count == 0 || _hosts.Count == 0))
+            {
+                await LoadFromRouterAsync(false);
+            }
         }
 
         protected override void OnHandleCreated(EventArgs e)
@@ -1984,7 +2020,7 @@ namespace NetcrazeProfiles
                 Width = 176,
                 Height = 30
             };
-            _btnLoad.Click += async (s, e) => await LoadFromRouterAsync();
+            _btnLoad.Click += async (s, e) => await LoadFromRouterAsync(true);
             Controls.Add(_btnLoad);
 
             _lblLoadStatus = new Label
@@ -2137,15 +2173,85 @@ namespace NetcrazeProfiles
             return new Label { Text = text, Left = x, Top = y, Width = width, Height = 20, ForeColor = _palette.Text };
         }
 
+        private void PopulateSelectors()
+        {
+            string desiredPolicy = _cfg.TargetPolicy ?? "";
+            bool hasSavedPolicy = !string.IsNullOrWhiteSpace(desiredPolicy);
+
+            _cmbPolicy.Items.Clear();
+            // Always include the built-in Default policy first
+            _cmbPolicy.Items.Add(new PolicyInfo { Id = "", Description = L.DefaultPolicy });
+
+            int selPol = -1;
+            bool foundSaved = !hasSavedPolicy;
+            if (!hasSavedPolicy) selPol = 0;
+
+            for (int i = 0; i < _policies.Count; i++)
+            {
+                PolicyInfo p = _policies[i];
+                if (p == null || string.IsNullOrEmpty(p.Id)) continue;
+                int idx = _cmbPolicy.Items.Count;
+                _cmbPolicy.Items.Add(p);
+                if (hasSavedPolicy && string.Equals(p.Id, desiredPolicy, StringComparison.OrdinalIgnoreCase))
+                {
+                    selPol = idx;
+                    foundSaved = true;
+                }
+                else if (selPol < 0 && p.DisplayName.ToLowerInvariant().Contains("xkeen"))
+                {
+                    selPol = idx;
+                }
+            }
+
+            if (hasSavedPolicy && !foundSaved)
+            {
+                string label = string.IsNullOrWhiteSpace(_cfg.TargetPolicyLabel) ? desiredPolicy : _cfg.TargetPolicyLabel;
+                selPol = _cmbPolicy.Items.Count;
+                _cmbPolicy.Items.Add(new PolicyInfo { Id = desiredPolicy, Description = label });
+            }
+
+            if (selPol >= 0) _cmbPolicy.SelectedIndex = selPol;
+            else _cmbPolicy.SelectedIndex = 0;
+
+            string desiredMac = NetworkHelper.NormalizeMac(_cfg.TargetMac);
+            if (string.IsNullOrEmpty(desiredMac)) desiredMac = NetworkHelper.DetectLocalMac();
+
+            _cmbDevice.Items.Clear();
+            int selHost = -1;
+            for (int i = 0; i < _hosts.Count; i++)
+            {
+                HostInfo h = _hosts[i];
+                if (h == null || string.IsNullOrEmpty(h.Mac)) continue;
+                int idx = _cmbDevice.Items.Count;
+                _cmbDevice.Items.Add(h);
+                if (!string.IsNullOrEmpty(desiredMac) && string.Equals(h.Mac, desiredMac, StringComparison.OrdinalIgnoreCase))
+                    selHost = idx;
+            }
+
+            if (selHost >= 0)
+            {
+                _cmbDevice.SelectedIndex = selHost;
+            }
+            else if (!string.IsNullOrEmpty(desiredMac))
+            {
+                _cmbDevice.Text = desiredMac;
+            }
+        }
+
         private void LoadFromConfig()
         {
             _txtUrl.Text = _cfg.RouterUrl;
             _txtToken.Text = _cfg.GetAccessToken();
             _txtLogin.Text = _cfg.Login;
             _txtPassword.Text = _cfg.GetPassword();
-            _cmbPolicy.Text = string.IsNullOrEmpty(_cfg.TargetPolicy) ? "" : _cfg.TargetPolicy;
-            string mac = string.IsNullOrEmpty(_cfg.TargetMac) ? NetworkHelper.DetectLocalMac() : _cfg.TargetMac;
-            _cmbDevice.Text = mac;
+
+            PopulateSelectors();
+
+            if (_policies.Count > 0 || _hosts.Count > 0)
+            {
+                _lblLoadStatus.ForeColor = _palette.MutedText;
+                _lblLoadStatus.Text = (_policies.Count + 1) + " / " + _hosts.Count;
+            }
 
             string lang = (_cfg.Language ?? "en").ToLowerInvariant();
             if (lang == "ru") _cmbLang.SelectedIndex = 1;
@@ -2159,7 +2265,7 @@ namespace NetcrazeProfiles
             _numPoll.Value = Math.Max(2, Math.Min(60, _cfg.PollIntervalSec));
         }
 
-        private async Task LoadFromRouterAsync()
+        private async Task LoadFromRouterAsync(bool showErrorDialog)
         {
             _btnLoad.Enabled = false;
             _lblLoadStatus.ForeColor = _palette.MutedText;
@@ -2172,41 +2278,20 @@ namespace NetcrazeProfiles
                     _policies = await client.GetPoliciesAsync();
                     _hosts = await client.GetHostsAsync();
 
-                    _cmbPolicy.Items.Clear();
-                    int selPol = -1;
-                    for (int i = 0; i < _policies.Count; i++)
-                    {
-                        _cmbPolicy.Items.Add(_policies[i]);
-                        if (string.Equals(_policies[i].Id, _cfg.TargetPolicy, StringComparison.OrdinalIgnoreCase))
-                            selPol = i;
-                        else if (selPol < 0 && _policies[i].DisplayName.ToLowerInvariant().Contains("xkeen"))
-                            selPol = i;
-                    }
-                    if (selPol >= 0) _cmbPolicy.SelectedIndex = selPol;
-                    else if (_policies.Count > 0 && string.IsNullOrWhiteSpace(_cmbPolicy.Text)) _cmbPolicy.SelectedIndex = 0;
-
-                    string desiredMac = NetworkHelper.NormalizeMac(_cfg.TargetMac);
-                    if (string.IsNullOrEmpty(desiredMac)) desiredMac = NetworkHelper.DetectLocalMac();
-
-                    _cmbDevice.Items.Clear();
-                    int selHost = -1;
-                    for (int i = 0; i < _hosts.Count; i++)
-                    {
-                        _cmbDevice.Items.Add(_hosts[i]);
-                        if (string.Equals(_hosts[i].Mac, desiredMac, StringComparison.OrdinalIgnoreCase))
-                            selHost = i;
-                    }
-                    if (selHost >= 0) _cmbDevice.SelectedIndex = selHost;
+                    PopulateSelectors();
 
                     _lblLoadStatus.ForeColor = Color.FromArgb(16, 185, 129);
-                    _lblLoadStatus.Text = "OK: " + _policies.Count + " / " + _hosts.Count;
+                    _lblLoadStatus.Text = "OK: " + (_policies.Count + 1) + " / " + _hosts.Count;
                 }
             }
             catch (Exception ex)
             {
                 _lblLoadStatus.ForeColor = Color.FromArgb(239, 68, 68);
                 _lblLoadStatus.Text = L.Error;
-                MessageBox.Show(ex.Message, "Netcraze Profiles", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                if (showErrorDialog)
+                {
+                    MessageBox.Show(ex.Message, "Netcraze Profiles", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                }
             }
             finally
             {
@@ -2498,8 +2583,12 @@ namespace NetcrazeProfiles
             bool hasCreds = !string.IsNullOrWhiteSpace(_cfg.Login) && !string.IsNullOrEmpty(_cfg.GetPassword());
             return !string.IsNullOrWhiteSpace(_cfg.RouterUrl) &&
                    (hasToken || hasCreds) &&
-                   !string.IsNullOrWhiteSpace(_cfg.TargetMac) &&
-                   !string.IsNullOrWhiteSpace(_cfg.TargetPolicy);
+                   !string.IsNullOrWhiteSpace(_cfg.TargetMac);
+        }
+
+        private bool HasCustomTargetPolicy()
+        {
+            return !string.IsNullOrWhiteSpace(_cfg.TargetPolicy);
         }
 
         private void RebuildClient()
@@ -2564,7 +2653,7 @@ namespace NetcrazeProfiles
                 await RefreshStatusAsync(false);
             }
 
-            if (!_cfg.AutoSwitchEnabled || !_statusOk || _authPaused) return;
+            if (!_cfg.AutoSwitchEnabled || !_statusOk || _authPaused || !HasCustomTargetPolicy()) return;
 
             string proc = FindRunningWatchedProcess();
             if (!string.IsNullOrEmpty(proc))
@@ -2664,6 +2753,18 @@ namespace NetcrazeProfiles
             if (_busy) return;
 
             _autoSwitched = false;
+            if (!HasCustomTargetPolicy())
+            {
+                if (!string.IsNullOrEmpty(_currentPolicy))
+                {
+                    await SetTargetPolicyInternalAsync("", L.SwitchedToPrefix + L.DefaultPolicy);
+                }
+                else
+                {
+                    await OpenSettingsAsync();
+                }
+                return;
+            }
             string nextPolicy = IsOnTargetPolicy(_currentPolicy) ? "" : _cfg.TargetPolicy;
             string label = string.IsNullOrEmpty(nextPolicy) ? L.DefaultPolicy : GetTargetPolicyDisplay();
             await SetTargetPolicyInternalAsync(nextPolicy, L.SwitchedToPrefix + label);
@@ -2861,14 +2962,14 @@ namespace NetcrazeProfiles
                 _tray.Icon = _iconDefault;
                 _tray.Text = TrimTooltip("Netcraze Profiles: Default (" + dev + ")");
                 _miHeader.Text = dev + " • Default";
-                _miToggle.Text = L.SwitchToPrefix + GetTargetPolicyDisplay();
+                _miToggle.Text = HasCustomTargetPolicy() ? (L.SwitchToPrefix + GetTargetPolicyDisplay()) : L.Configure;
             }
             else
             {
                 _tray.Icon = _iconOther;
                 _tray.Text = TrimTooltip("Netcraze Profiles: " + polLabel + " (" + dev + ")");
                 _miHeader.Text = dev + " • " + polLabel;
-                _miToggle.Text = L.SwitchToPrefix + GetTargetPolicyDisplay();
+                _miToggle.Text = HasCustomTargetPolicy() ? (L.SwitchToPrefix + GetTargetPolicyDisplay()) : L.SwitchToDefault;
             }
         }
 
@@ -2885,10 +2986,14 @@ namespace NetcrazeProfiles
 
         private async Task OpenSettingsAsync()
         {
-            using (SettingsForm form = new SettingsForm(_cfg))
+            using (SettingsForm form = new SettingsForm(_cfg, _cachedPolicies, _cachedHosts, _authPaused))
             {
                 if (form.ShowDialog() == DialogResult.OK)
                 {
+                    if (form.LoadedPolicies != null && form.LoadedPolicies.Count > 0)
+                        _cachedPolicies = new List<PolicyInfo>(form.LoadedPolicies);
+                    if (form.LoadedHosts != null && form.LoadedHosts.Count > 0)
+                        _cachedHosts = new List<HostInfo>(form.LoadedHosts);
                     _miAuto.Checked = _cfg.AutoSwitchEnabled;
                     _miSaveRouter.Checked = _cfg.SaveConfigOnRouter;
                     _timer.Interval = Math.Max(2, _cfg.PollIntervalSec) * 1000;
