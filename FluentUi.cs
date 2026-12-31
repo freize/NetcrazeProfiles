@@ -578,8 +578,18 @@ namespace NetcrazeProfiles
         private bool _closingTree;
         private bool _suppressDeactivate;
 
+        private bool _acrylicActive;
+        private Color _accentFill;
         private float _s = 1.0f;
         private int S(float v) { return (int)Math.Round(v * _s); }
+        private Font MakeUiFontPx(float px96, FontStyle style)
+        {
+            return new Font(ThemeHelper.UiFontName, Math.Max(8f, px96 * _s), style, GraphicsUnit.Pixel);
+        }
+        private Font MakeIconFontPx(float px96)
+        {
+            return new Font(string.IsNullOrEmpty(ThemeHelper.IconFontName) ? ThemeHelper.UiFontName : ThemeHelper.IconFontName, Math.Max(8f, px96 * _s), FontStyle.Regular, GraphicsUnit.Pixel);
+        }
 
         private const int BasePadX = 6;
         private const int BasePadY = 6;
@@ -592,6 +602,7 @@ namespace NetcrazeProfiles
         {
             _p = palette;
             _s = FluentNative.GetDpiScale(IntPtr.Zero);
+            _accentFill = FluentNative.GetWin11AccentFill(_p.IsDark);
             _items = items ?? new List<FluentMenuItemData>();
             _parentMenu = parentMenu;
             _closeRoot = closeRoot;
@@ -601,12 +612,11 @@ namespace NetcrazeProfiles
             TopMost = true;
             StartPosition = FormStartPosition.Manual;
             AutoScaleMode = AutoScaleMode.None;
-            DoubleBuffered = true;
             KeyPreview = true;
             BackColor = palette.Surface;
             ForeColor = palette.Text;
             Font = ThemeHelper.MakeFont(9.25f, FontStyle.Regular);
-            try { Opacity = 0.97; } catch { }
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.Opaque, true);
 
             _subTimer = new System.Windows.Forms.Timer { Interval = 160 };
             _subTimer.Tick += OnSubTimerTick;
@@ -661,7 +671,7 @@ namespace NetcrazeProfiles
                 _s = winScale;
                 ComputeLayout();
             }
-            ThemeHelper.ApplyWindowChrome(Handle, _p.IsDark, true);
+            _acrylicActive = FluentNative.TryEnableAcrylic(Handle, _p.IsDark);
         }
 
         protected override CreateParams CreateParams
@@ -901,18 +911,91 @@ namespace NetcrazeProfiles
             }
         }
 
+        protected override void OnPaintBackground(PaintEventArgs e)
+        {
+            // Rendered completely inside OnPaint via 32-bit premultiplied DIB BitBlt
+        }
+
         protected override void OnPaint(PaintEventArgs e)
         {
-            Graphics g = e.Graphics;
-            g.SmoothingMode = SmoothingMode.AntiAlias;
-            g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
-            g.Clear(_p.Surface);
+            int w = ClientSize.Width;
+            int h = ClientSize.Height;
+            if (w <= 0 || h <= 0) return;
 
-            using (Font fReg = ThemeHelper.MakeFont(9.1f, FontStyle.Regular))
-            using (Font fBold = ThemeHelper.MakeFont(9.1f, FontStyle.Bold))
-            using (Font fHeader = ThemeHelper.MakeFont(8.1f, FontStyle.Bold))
-            using (Font fSub = ThemeHelper.MakeFont(8.1f, FontStyle.Regular))
-            using (Font fIcon = ThemeHelper.MakeIconFont(10.0f))
+            IntPtr hdcScreen = e.Graphics.GetHdc();
+            IntPtr hdcMem = IntPtr.Zero;
+            IntPtr hDib = IntPtr.Zero;
+            IntPtr hOld = IntPtr.Zero;
+            try
+            {
+                FluentNative.BITMAPINFO bmi = new FluentNative.BITMAPINFO();
+                bmi.bmiHeader.biSize = Marshal.SizeOf(typeof(FluentNative.BITMAPINFOHEADER));
+                bmi.bmiHeader.biWidth = w;
+                bmi.bmiHeader.biHeight = -h; // top-down
+                bmi.bmiHeader.biPlanes = 1;
+                bmi.bmiHeader.biBitCount = 32;
+                bmi.bmiHeader.biCompression = 0; // BI_RGB
+
+                IntPtr bits;
+                hDib = FluentNative.CreateDIBSection(hdcScreen, ref bmi, 0, out bits, IntPtr.Zero, 0);
+                if (hDib != IntPtr.Zero && bits != IntPtr.Zero)
+                {
+                    using (Bitmap bmp = new Bitmap(w, h, w * 4, System.Drawing.Imaging.PixelFormat.Format32bppPArgb, bits))
+                    using (Graphics g = Graphics.FromImage(bmp))
+                    {
+                        DrawMenuSurface(g, w, h, _acrylicActive);
+                    }
+                    hdcMem = FluentNative.CreateCompatibleDC(hdcScreen);
+                    hOld = FluentNative.SelectObject(hdcMem, hDib);
+                    FluentNative.BitBlt(hdcScreen, 0, 0, w, h, hdcMem, 0, 0, FluentNative.SRCCOPY);
+                }
+            }
+            finally
+            {
+                if (hOld != IntPtr.Zero && hdcMem != IntPtr.Zero) FluentNative.SelectObject(hdcMem, hOld);
+                if (hDib != IntPtr.Zero) FluentNative.DeleteObject(hDib);
+                if (hdcMem != IntPtr.Zero) FluentNative.DeleteDC(hdcMem);
+                e.Graphics.ReleaseHdc(hdcScreen);
+            }
+        }
+
+        private void DrawMenuSurface(Graphics g, int w, int h, bool acrylic)
+        {
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+            g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+
+            bool dark = _p.IsDark;
+            if (acrylic)
+            {
+                Color baseTint = dark
+                    ? Color.FromArgb(124, 24, 24, 26)
+                    : Color.FromArgb(128, 246, 246, 248);
+                g.Clear(Color.Transparent);
+                using (Brush tb = new SolidBrush(baseTint))
+                    g.FillRectangle(tb, 0, 0, w, h);
+            }
+            else
+            {
+                g.Clear(_p.Surface);
+            }
+
+            Color textPrimary = dark ? Color.FromArgb(250, 250, 250) : Color.FromArgb(24, 24, 24);
+            Color textMuted = dark ? Color.FromArgb(190, 194, 200) : Color.FromArgb(92, 96, 102);
+            Color hoverFill = dark ? Color.FromArgb(28, 255, 255, 255) : Color.FromArgb(22, 0, 0, 0);
+            Color sepCol = dark ? Color.FromArgb(26, 255, 255, 255) : Color.FromArgb(20, 0, 0, 0);
+            Color accentCol = _accentFill;
+
+            StringFormat sfLeft = new StringFormat { Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap };
+            StringFormat sfRight = new StringFormat { Alignment = StringAlignment.Far, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap };
+            StringFormat sfCenter = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap };
+
+            using (Font fReg = MakeUiFontPx(12.3f, FontStyle.Regular))
+            using (Font fBold = MakeUiFontPx(12.3f, FontStyle.Bold))
+            using (Font fHeader = MakeUiFontPx(11.0f, FontStyle.Bold))
+            using (Font fSub = MakeUiFontPx(11.0f, FontStyle.Regular))
+            using (Font fIcon = MakeIconFontPx(13.2f))
+            using (Font fCh = MakeIconFontPx(10.0f))
             {
                 int scrollY = AutoScrollPosition.Y;
                 for (int i = 0; i < _items.Count; i++)
@@ -920,28 +1003,29 @@ namespace NetcrazeProfiles
                     FluentMenuItemData it = _items[i];
                     Rectangle r = _itemRects[i];
                     r.Offset(0, scrollY);
-                    if (r.Bottom < 0 || r.Top > Height) continue;
+                    if (r.Bottom < 0 || r.Top > h) continue;
 
                     if (it.IsSeparator)
                     {
                         int sy = r.Top + r.Height / 2;
-                        using (Pen sp = new Pen(_p.Separator, 1f))
+                        using (Pen sp = new Pen(sepCol, 1f))
                             g.DrawLine(sp, r.Left + S(8), sy, r.Right - S(8), sy);
                         continue;
                     }
 
                     if (it.IsHeader)
                     {
-                        Rectangle hr = new Rectangle(r.Left + S(10), r.Top + S(2), r.Width - S(20), r.Height - S(2));
-                        TextRenderer.DrawText(g, it.Text, fHeader, hr, _p.MutedText, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+                        RectangleF hr = new RectangleF(r.Left + S(10), r.Top + S(2), r.Width - S(20), r.Height - S(2));
+                        using (Brush hb = new SolidBrush(textMuted))
+                            g.DrawString(it.Text, fHeader, hb, hr, sfLeft);
                         continue;
                     }
 
                     bool isHovered = (i == _hoverIndex || i == _openSubIndex) && it.Enabled;
                     if (isHovered)
                     {
-                        using (GraphicsPath hp = ThemeHelper.CreateRoundedRect(r, S(6)))
-                        using (Brush hb = new SolidBrush(_p.HoverBack))
+                        using (GraphicsPath hp = ThemeHelper.CreateRoundedRect(r, S(5)))
+                        using (Brush hb = new SolidBrush(hoverFill))
                             g.FillPath(hb, hp);
                     }
 
@@ -950,12 +1034,13 @@ namespace NetcrazeProfiles
                     {
                         Rectangle pill = new Rectangle(r.Left + S(2), r.Top + S(8), Math.Max(2, S(3)), r.Height - S(16));
                         using (GraphicsPath pp = ThemeHelper.CreateRoundedRect(pill, 1))
-                        using (Brush pb = new SolidBrush(_p.Accent))
+                        using (Brush pb = new SolidBrush(accentCol))
                             g.FillPath(pb, pp);
 
                         if (ThemeHelper.HasIconFont)
                         {
-                            TextRenderer.DrawText(g, FluentGlyphs.Check, fIcon, new Rectangle(r.Left + S(8), r.Top, S(22), r.Height), _p.Accent, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+                            using (Brush cb = new SolidBrush(accentCol))
+                                g.DrawString(FluentGlyphs.Check, fIcon, cb, new RectangleF(r.Left + S(8), r.Top, S(22), r.Height), sfCenter);
                         }
                         textX = r.Left + S(34);
                     }
@@ -968,13 +1053,14 @@ namespace NetcrazeProfiles
                     }
                     else if (!string.IsNullOrEmpty(it.Glyph) && ThemeHelper.HasIconFont)
                     {
-                        Color gc = !it.Enabled ? _p.MutedText : (it.HasGlyphColor ? it.GlyphColor : (it.Checked ? _p.Accent : _p.Text));
-                        TextRenderer.DrawText(g, it.Glyph, fIcon, new Rectangle(r.Left + S(8), r.Top, S(22), r.Height), gc, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+                        Color gc = !it.Enabled ? textMuted : (it.HasGlyphColor ? it.GlyphColor : (it.Checked ? accentCol : textPrimary));
+                        using (Brush gb = new SolidBrush(gc))
+                            g.DrawString(it.Glyph, fIcon, gb, new RectangleF(r.Left + S(8), r.Top, S(22), r.Height), sfCenter);
                         if (it.Checked)
                         {
                             Rectangle pill = new Rectangle(r.Left + S(2), r.Top + S(8), Math.Max(2, S(3)), r.Height - S(16));
                             using (GraphicsPath pp = ThemeHelper.CreateRoundedRect(pill, 1))
-                            using (Brush pb = new SolidBrush(_p.Accent))
+                            using (Brush pb = new SolidBrush(accentCol))
                                 g.FillPath(pb, pp);
                         }
                         textX = r.Left + S(34);
@@ -987,45 +1073,50 @@ namespace NetcrazeProfiles
                     int rightEdge = r.Right - S(10);
                     if (it.SubMenuProvider != null)
                     {
-                        Rectangle ar = new Rectangle(r.Right - S(22), r.Top, S(16), r.Height);
+                        RectangleF ar = new RectangleF(r.Right - S(22), r.Top, S(16), r.Height);
                         if (ThemeHelper.HasIconFont)
                         {
-                            using (Font fCh = ThemeHelper.MakeIconFont(7.8f))
-                                TextRenderer.DrawText(g, FluentGlyphs.ChevronRight, fCh, ar, _p.MutedText, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+                            using (Brush ab = new SolidBrush(textMuted))
+                                g.DrawString(FluentGlyphs.ChevronRight, fCh, ab, ar, sfCenter);
                         }
                         rightEdge = r.Right - S(26);
                     }
 
                     if (!string.IsNullOrEmpty(it.BadgeText))
                     {
-                        int bw = TextRenderer.MeasureText(it.BadgeText, fSub).Width + S(14);
+                        int bw = (int)Math.Ceiling(g.MeasureString(it.BadgeText, fSub).Width) + S(12);
                         Rectangle br = new Rectangle(rightEdge - bw, r.Top + S(6), bw, r.Height - S(12));
                         Color bc = it.BadgeColor;
                         using (GraphicsPath bp = ThemeHelper.CreateRoundedRect(br, S(8)))
-                        using (Brush bbg = new SolidBrush(ThemeHelper.Blend(_p.Surface, bc, 0.22)))
+                        using (Brush bbg = new SolidBrush(Color.FromArgb(44, bc.R, bc.G, bc.B)))
                             g.FillPath(bbg, bp);
-                        TextRenderer.DrawText(g, it.BadgeText, fSub, br, bc, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+                        using (Brush bt = new SolidBrush(bc))
+                            g.DrawString(it.BadgeText, fSub, bt, br, sfCenter);
                         rightEdge = br.Left - S(8);
                     }
 
                     if (!string.IsNullOrEmpty(it.SubText))
                     {
-                        int sw = TextRenderer.MeasureText(it.SubText, fSub).Width + S(6);
-                        Rectangle sr = new Rectangle(Math.Max(textX + S(20), rightEdge - sw), r.Top, sw, r.Height);
-                        TextRenderer.DrawText(g, it.SubText, fSub, sr, it.Enabled ? _p.MutedText : _p.Separator, TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
-                        rightEdge = sr.Left - S(8);
+                        int sw = (int)Math.Ceiling(g.MeasureString(it.SubText, fSub).Width) + S(4);
+                        RectangleF sr = new RectangleF(Math.Max(textX + S(20), rightEdge - sw), r.Top, sw, r.Height);
+                        using (Brush sb = new SolidBrush(it.Enabled ? textMuted : sepCol))
+                            g.DrawString(it.SubText, fSub, sb, sr, sfRight);
+                        rightEdge = (int)sr.Left - S(8);
                     }
 
-                    Rectangle tr = new Rectangle(textX, r.Top, Math.Max(10, rightEdge - textX), r.Height);
+                    RectangleF tr = new RectangleF(textX, r.Top, Math.Max(10, rightEdge - textX), r.Height);
                     Font tf = it.Bold ? fBold : fReg;
-                    Color tc = it.Enabled ? _p.Text : _p.MutedText;
-                    TextRenderer.DrawText(g, it.Text, tf, tr, tc, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+                    Color tc = it.Enabled ? textPrimary : textMuted;
+                    using (Brush tb = new SolidBrush(tc))
+                        g.DrawString(it.Text, tf, tb, tr, sfLeft);
                 }
             }
 
-            // Crisp outer hairline border
-            using (Pen bp = new Pen(_p.Border, 1f))
-                g.DrawRectangle(bp, 0, 0, Width - 1, Height - 1);
+            if (!acrylic)
+            {
+                using (Pen bp = new Pen(_p.Border, 1f))
+                    g.DrawRectangle(bp, 0, 0, w - 1, h - 1);
+            }
         }
 
         protected override void Dispose(bool disposing)

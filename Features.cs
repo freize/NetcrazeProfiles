@@ -253,6 +253,21 @@ namespace NetcrazeProfiles
             }
         }
 
+        public static Icon GetOrCreateWin11Icon(string badge, bool darkTaskbar, bool dimmed, bool showCornerDot)
+        {
+            string b = string.IsNullOrWhiteSpace(badge) ? "?" : badge.Trim().ToUpperInvariant();
+            if (b.Length > 2) b = b.Substring(0, 2);
+            string key = "W11|" + (darkTaskbar ? "D" : "L") + "|" + (dimmed ? "1" : "0") + "|" + (showCornerDot ? "1" : "0") + "|" + b;
+            lock (CacheLock)
+            {
+                Icon existing;
+                if (IconCache.TryGetValue(key, out existing)) return existing;
+                Icon created = IconFactory.CreateWin11TrayIcon(b, darkTaskbar, dimmed, showCornerDot);
+                IconCache[key] = created;
+                return created;
+            }
+        }
+
         public static Bitmap CreateBadgeBitmap(Color baseColor, string badge, int size)
         {
             string b = string.IsNullOrWhiteSpace(badge) ? "?" : badge.Trim().ToUpperInvariant();

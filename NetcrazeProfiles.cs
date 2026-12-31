@@ -2288,6 +2288,74 @@ namespace NetcrazeProfiles
                 }
             }
         }
+
+        public static Icon CreateWin11TrayIcon(string badge, bool darkTaskbar, bool dimmed, bool showCornerDot)
+        {
+            string txt = string.IsNullOrWhiteSpace(badge) ? "?" : badge.Trim().ToUpperInvariant();
+            if (txt.Length > 2) txt = txt.Substring(0, 2);
+
+            Color fgBase = darkTaskbar ? Color.White : Color.FromArgb(24, 24, 26);
+            Color fg = dimmed ? Color.FromArgb(140, fgBase.R, fgBase.G, fgBase.B) : fgBase;
+            Color strokeCol = dimmed ? Color.FromArgb(115, fgBase.R, fgBase.G, fgBase.B) : fgBase;
+
+            using (Bitmap bmp = new Bitmap(32, 32, System.Drawing.Imaging.PixelFormat.Format32bppArgb))
+            using (Graphics g = Graphics.FromImage(bmp))
+            {
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+                g.Clear(Color.Transparent);
+
+                // Crisp Windows 11 monochrome rounded-square outline
+                Rectangle frame = new Rectangle(3, 3, 25, 25);
+                using (GraphicsPath path = ThemeHelper.CreateRoundedRect(frame, 7))
+                using (Pen pen = new Pen(strokeCol, 2.2f))
+                {
+                    g.DrawPath(pen, path);
+                }
+
+                // Centered crisp letter/badge (no heavy background box!)
+                float fs = txt.Length > 1 ? 13.0f : 16.5f;
+                using (Font f = new Font(ThemeHelper.DisplayFontName, fs, FontStyle.Bold, GraphicsUnit.Pixel))
+                using (Brush tb = new SolidBrush(fg))
+                {
+                    StringFormat sf = new StringFormat();
+                    sf.Alignment = StringAlignment.Center;
+                    sf.LineAlignment = StringAlignment.Center;
+                    sf.FormatFlags = StringFormatFlags.NoWrap;
+                    g.DrawString(txt, f, tb, new RectangleF(1.5f, 2.0f, 28f, 28f), sf);
+                }
+
+                // Subtle corner indicator dot when Auto-switched or Temp timer is running
+                if (showCornerDot)
+                {
+                    Rectangle cutout = new Rectangle(20, 20, 11, 11);
+                    Color dot = darkTaskbar ? Color.White : Color.FromArgb(24, 24, 26);
+                    using (GraphicsPath cp = new GraphicsPath())
+                    {
+                        cp.AddEllipse(cutout);
+                        g.SetClip(cp);
+                        g.Clear(Color.Transparent);
+                        g.ResetClip();
+                    }
+                    using (Brush db = new SolidBrush(dot))
+                        g.FillEllipse(db, 22, 22, 8, 8);
+                }
+
+                IntPtr hIcon = bmp.GetHicon();
+                try
+                {
+                    using (Icon tmp = Icon.FromHandle(hIcon))
+                    {
+                        return (Icon)tmp.Clone();
+                    }
+                }
+                finally
+                {
+                    DestroyIcon(hIcon);
+                }
+            }
+        }
     }
 
     public static class StartupHelper
@@ -3318,8 +3386,9 @@ namespace NetcrazeProfiles
             L.SetLanguage(_cfg.Language);
             RebuildClient();
 
-            _iconAuto = IconFactory.CreateStatusIcon(Color.FromArgb(245, 158, 11), Color.FromArgb(217, 119, 6), "P");
-            _iconUnknown = IconFactory.CreateStatusIcon(Color.FromArgb(100, 116, 139), Color.FromArgb(71, 85, 105), "?");
+            bool sysDark = ThemeHelper.IsSystemDark();
+            _iconAuto = IconFactory.CreateWin11TrayIcon("A", sysDark, false, true);
+            _iconUnknown = IconFactory.CreateWin11TrayIcon("?", sysDark, true, false);
 
             _hotkey = new HotkeyWindow();
             _hotkey.Pressed += async () => await OnHotkeyPressedAsync();
@@ -4734,9 +4803,10 @@ namespace NetcrazeProfiles
 
         private void UpdateTrayVisuals()
         {
+            bool sysDark = ThemeHelper.IsSystemDark();
             if (!IsConfigured())
             {
-                _tray.Icon = _iconUnknown;
+                _tray.Icon = PolicyStyleHelper.GetOrCreateWin11Icon("?", sysDark, true, false);
                 _tray.Text = TrimTooltip("Netcraze Profiles: " + L.Configure);
                 return;
             }
@@ -4744,7 +4814,7 @@ namespace NetcrazeProfiles
             string dev = string.IsNullOrWhiteSpace(_cfg.TargetName) ? _cfg.TargetMac : _cfg.TargetName;
             if (_awayMode)
             {
-                _tray.Icon = _iconUnknown;
+                _tray.Icon = PolicyStyleHelper.GetOrCreateWin11Icon("—", sysDark, true, false);
                 string away = L.T("Away (paused)", "Вне дома (пауза)");
                 _tray.Text = TrimTooltip("Netcraze Profiles: " + away);
                 return;
@@ -4752,24 +4822,24 @@ namespace NetcrazeProfiles
 
             if (!_statusOk)
             {
-                _tray.Icon = _iconUnknown;
+                _tray.Icon = PolicyStyleHelper.GetOrCreateWin11Icon("?", sysDark, true, false);
                 _tray.Text = TrimTooltip("Netcraze Profiles: " + L.Disconnected + " (" + dev + ")");
                 return;
             }
 
             string polLabel = GetPolicyDisplayName(_currentPolicy);
+            bool tempActive = _tempSwitchUntilUtc > DateTime.UtcNow;
             if (_autoSwitched)
             {
-                _tray.Icon = _iconAuto;
+                _tray.Icon = PolicyStyleHelper.GetOrCreateWin11Icon("A", sysDark, false, true);
                 string procInfo = string.IsNullOrEmpty(_lastMatchedProc) ? "Auto" : _lastMatchedProc;
                 _tray.Text = TrimTooltip("Netcraze Profiles: " + polLabel + " (" + procInfo + ")");
             }
             else
             {
-                Color color = PolicyStyleHelper.ResolveColor(_cfg, _currentPolicy);
                 string badge = PolicyStyleHelper.ResolveBadge(_cfg, _currentPolicy, polLabel);
-                _tray.Icon = PolicyStyleHelper.GetOrCreateIcon(color, badge);
-                string extra = _tempSwitchUntilUtc > DateTime.UtcNow
+                _tray.Icon = PolicyStyleHelper.GetOrCreateWin11Icon(badge, sysDark, false, tempActive || _failoverActive);
+                string extra = tempActive
                     ? " [T]"
                     : (_failoverActive ? " [!]" : "");
                 _tray.Text = TrimTooltip("Netcraze Profiles: " + polLabel + extra + " (" + dev + ")");
