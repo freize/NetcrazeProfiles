@@ -21,10 +21,21 @@ Lightweight Windows system tray utility (C# / WinForms, ~75 KB, zero external de
 
 ## Download or Build
 
-Download the latest `NetcrazeProfiles.exe` from [Releases](https://github.com/freize/NetcrazeProfiles/releases), or build locally (uses built-in .NET Framework 4.x):
+Download from [Releases](https://github.com/freize/NetcrazeProfiles/releases):
+
+- **`NetcrazeProfiles-Setup.exe`** — per-user installer (**no administrator rights required**). Installs to `%LOCALAPPDATA%\Programs\NetcrazeProfiles`, adds a Start Menu shortcut, optional Desktop shortcut and autostart, with English/Russian wizard and clean uninstall.
+- **`NetcrazeProfiles.exe`** — portable single-file executable.
+
+Or build locally (uses built-in .NET Framework 4.x):
 
 ```bat
 build.bat
+```
+
+To build the installer locally, install [Inno Setup 6](https://jrsoftware.org/isinfo.php) and run:
+
+```bat
+"C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer\NetcrazeProfiles.iss
 ```
 
 ## Setup (Netcraze / KeeneticOS 5.2+)

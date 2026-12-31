@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v1.1.0). Leave empty to only upload build artifacts."
+        description: "Release tag (e.g. v1.1.1). Leave empty to only upload build artifacts."
         required: false
         type: string
 
@@ -22,13 +22,53 @@ jobs:
         shell: cmd
         run: call build.bat
 
-      - name: Generate SHA256 checksum
+      - name: Build per-user installer (Inno Setup)
+        shell: pwsh
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+          REF: ${{ github.ref }}
+        run: |
+          $iscc = @(
+            "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
+            "C:\Program Files\Inno Setup 6\ISCC.exe"
+          ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+
+          if (-not $iscc) {
+            choco install innosetup -y --no-progress
+            $iscc = @(
+              "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
+              "C:\Program Files\Inno Setup 6\ISCC.exe"
+            ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+          }
+          if (-not $iscc) {
+            throw "Inno Setup compiler (ISCC.exe) not found."
+          }
+
+          $rawTag = if ($env:INPUT_TAG) { $env:INPUT_TAG.Trim() } elseif ($env:REF -like 'refs/tags/v*') { $env:REF_NAME } else { "" }
+          $ver = "1.1.0"
+          if ($rawTag -match '^v?([0-9]+\.[0-9]+\.[0-9]+)') {
+            $ver = $Matches[1]
+          } else {
+            $fv = (Get-Item "NetcrazeProfiles.exe").VersionInfo.FileVersion
+            if ($fv -match '^([0-9]+\.[0-9]+\.[0-9]+)') { $ver = $Matches[1] }
+          }
+
+          Write-Output "Building installer version $ver with $iscc"
+          & $iscc "/DMyAppVersion=$ver" "installer\NetcrazeProfiles.iss"
+          if ($LASTEXITCODE -ne 0) {
+            throw "ISCC failed with exit code $LASTEXITCODE"
+          }
+
+      - name: Generate SHA256 checksums
         shell: pwsh
         run: |
-          $hash = (Get-FileHash -Algorithm SHA256 -Path "NetcrazeProfiles.exe").Hash.ToLowerInvariant()
-          "$hash  NetcrazeProfiles.exe" | Set-Content -Path "NetcrazeProfiles.exe.sha256" -Encoding ASCII
-          Get-Content "NetcrazeProfiles.exe.sha256"
-          Get-Item "NetcrazeProfiles.exe" | Select-Object Name, Length
+          foreach ($file in @("NetcrazeProfiles.exe", "NetcrazeProfiles-Setup.exe")) {
+            $hash = (Get-FileHash -Algorithm SHA256 -Path $file).Hash.ToLowerInvariant()
+            "$hash  $file" | Set-Content -Path "$file.sha256" -Encoding ASCII
+            Get-Content "$file.sha256"
+            Get-Item $file | Select-Object Name, Length
+          }
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
@@ -37,6 +77,8 @@ jobs:
           path: |
             NetcrazeProfiles.exe
             NetcrazeProfiles.exe.sha256
+            NetcrazeProfiles-Setup.exe
+            NetcrazeProfiles-Setup.exe.sha256
 
       - name: Publish GitHub Release
         if: inputs.tag != '' || startsWith(github.ref, 'refs/tags/v')
@@ -55,11 +97,17 @@ jobs:
           if ($tag -notmatch '^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$') {
             throw "Invalid release tag format: $tag"
           }
+          $assets = @(
+            "NetcrazeProfiles.exe",
+            "NetcrazeProfiles.exe.sha256",
+            "NetcrazeProfiles-Setup.exe",
+            "NetcrazeProfiles-Setup.exe.sha256"
+          )
           gh release view $tag *> $null
           if ($LASTEXITCODE -eq 0) {
-            gh release upload $tag NetcrazeProfiles.exe NetcrazeProfiles.exe.sha256 --clobber
+            gh release upload $tag @assets --clobber
           } else {
-            gh release create $tag NetcrazeProfiles.exe NetcrazeProfiles.exe.sha256 `
+            gh release create $tag @assets `
               --title "Netcraze Profiles $tag" `
               --generate-notes
           }
