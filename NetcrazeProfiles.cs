@@ -22,8 +22,8 @@ using Microsoft.Win32;
 [assembly: AssemblyTitle("Netcraze Profiles")]
 [assembly: AssemblyProduct("Netcraze Profiles")]
 [assembly: AssemblyDescription("Netcraze Profiles — Keenetic / Netcraze policy switcher")]
-[assembly: AssemblyVersion("1.1.0.0")]
-[assembly: AssemblyFileVersion("1.1.0.0")]
+[assembly: AssemblyVersion("1.2.0.0")]
+[assembly: AssemblyFileVersion("1.2.0.0")]
 
 namespace NetcrazeProfiles
 {
@@ -43,6 +43,13 @@ namespace NetcrazeProfiles
         public string WatchedProcesses { get; set; }
         public int PollIntervalSec { get; set; }
         public string Language { get; set; }
+        public string Hotkey { get; set; }
+        public bool HotkeyCycleAll { get; set; }
+        public bool CheckUpdates { get; set; }
+        public string LastUpdateCheckUtc { get; set; }
+        public List<string> PinnedMacs { get; set; }
+        public List<PolicyStyle> PolicyStyles { get; set; }
+        public List<AutoRule> AutoRules { get; set; }
 
         public AppConfig()
         {
@@ -60,6 +67,55 @@ namespace NetcrazeProfiles
             WatchedProcesses = "qbittorrent, lgc, wgc, utorrent, bittorrent, transmission-qt, deluge, tixati, mediaget";
             PollIntervalSec = 5;
             Language = "en";
+            Hotkey = "Ctrl+Alt+P";
+            HotkeyCycleAll = false;
+            CheckUpdates = true;
+            LastUpdateCheckUtc = "";
+            PinnedMacs = new List<string>();
+            PolicyStyles = new List<PolicyStyle>();
+            AutoRules = new List<AutoRule>();
+        }
+
+        public bool IsPinned(string mac)
+        {
+            if (PinnedMacs == null) return false;
+            string n = NetworkHelper.NormalizeMac(mac);
+            if (string.IsNullOrEmpty(n)) return false;
+            for (int i = 0; i < PinnedMacs.Count; i++)
+            {
+                if (string.Equals(NetworkHelper.NormalizeMac(PinnedMacs[i]), n, StringComparison.OrdinalIgnoreCase))
+                    return true;
+            }
+            return false;
+        }
+
+        public void TogglePin(string mac)
+        {
+            if (PinnedMacs == null) PinnedMacs = new List<string>();
+            string n = NetworkHelper.NormalizeMac(mac);
+            if (string.IsNullOrEmpty(n)) return;
+            for (int i = PinnedMacs.Count - 1; i >= 0; i--)
+            {
+                if (string.Equals(NetworkHelper.NormalizeMac(PinnedMacs[i]), n, StringComparison.OrdinalIgnoreCase))
+                {
+                    PinnedMacs.RemoveAt(i);
+                    return;
+                }
+            }
+            PinnedMacs.Add(n);
+        }
+
+        public PolicyStyle GetStyle(string policyId)
+        {
+            if (PolicyStyles == null) return null;
+            string target = policyId ?? "";
+            for (int i = 0; i < PolicyStyles.Count; i++)
+            {
+                PolicyStyle st = PolicyStyles[i];
+                if (st != null && string.Equals(st.PolicyId ?? "", target, StringComparison.OrdinalIgnoreCase))
+                    return st;
+            }
+            return null;
         }
 
         public string GetPassword()
@@ -1274,6 +1330,11 @@ namespace NetcrazeProfiles
                         if (string.IsNullOrWhiteSpace(cfg.RouterUrl)) cfg.RouterUrl = "https://192.168.1.1:8443";
                         if (string.IsNullOrWhiteSpace(cfg.Language)) cfg.Language = "en";
                         if (cfg.PollIntervalSec < 2) cfg.PollIntervalSec = 5;
+                        if (cfg.Hotkey == null) cfg.Hotkey = "Ctrl+Alt+P";
+                        if (cfg.LastUpdateCheckUtc == null) cfg.LastUpdateCheckUtc = "";
+                        if (cfg.PinnedMacs == null) cfg.PinnedMacs = new List<string>();
+                        if (cfg.PolicyStyles == null) cfg.PolicyStyles = new List<PolicyStyle>();
+                        if (cfg.AutoRules == null) cfg.AutoRules = new List<AutoRule>();
                         return cfg;
                     }
                 }
@@ -1733,7 +1794,7 @@ namespace NetcrazeProfiles
 
             if (saveConfig)
             {
-                await PostJsonAsync("/rci/system/configuration/save", new Dictionary<string, object>());
+                await SaveConfigurationAsync();
             }
 
             List<HostInfo> hosts = await GetHostsAsync();
@@ -1743,6 +1804,67 @@ namespace NetcrazeProfiles
                     return h.Policy ?? "";
             }
             return policyIdOrEmpty ?? "";
+        }
+
+        public async Task SaveConfigurationAsync()
+        {
+            string resp = await PostJsonAsync("/rci/system/configuration/save", new Dictionary<string, object>());
+            CheckRciStatus(resp);
+        }
+
+        public async Task<List<WanInfo>> GetWanInterfacesAsync()
+        {
+            var list = new List<WanInfo>();
+            string raw = await GetJsonAsync("/rci/show/interface");
+            Dictionary<string, object> dict = _json.Deserialize<Dictionary<string, object>>(raw);
+            if (dict == null) return list;
+
+            foreach (KeyValuePair<string, object> kv in dict)
+            {
+                string id = kv.Key;
+                if (string.IsNullOrWhiteSpace(id) || id.Equals("status", StringComparison.OrdinalIgnoreCase)) continue;
+                Dictionary<string, object> d = kv.Value as Dictionary<string, object>;
+                if (d == null) continue;
+
+                string type = GetString(d, "type");
+                bool isGlobal = GetBool(d, "global");
+                bool isDefaultGw = GetBool(d, "defaultgw");
+                string desc = GetString(d, "description");
+                string ip = GetString(d, "address");
+                bool connected = string.Equals(GetString(d, "connected"), "yes", StringComparison.OrdinalIgnoreCase) || GetBool(d, "connected");
+                bool link = string.Equals(GetString(d, "link"), "up", StringComparison.OrdinalIgnoreCase) || GetBool(d, "link");
+
+                bool isWanType =
+                    type.IndexOf("PPPoE", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    type.IndexOf("PPTP", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    type.IndexOf("L2TP", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    type.IndexOf("Wireguard", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    type.IndexOf("OpenVPN", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    type.IndexOf("Usb", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    type.IndexOf("Vpn", StringComparison.OrdinalIgnoreCase) >= 0;
+
+                if (!isGlobal && !isDefaultGw && !isWanType) continue;
+                if (string.IsNullOrEmpty(ip) && !connected && !isDefaultGw) continue;
+
+                list.Add(new WanInfo
+                {
+                    Id = id,
+                    Description = desc,
+                    Type = type,
+                    Ip = ip,
+                    Connected = connected,
+                    Link = link,
+                    IsDefaultGw = isDefaultGw
+                });
+            }
+
+            list.Sort((a, b) =>
+            {
+                if (a.IsDefaultGw != b.IsDefaultGw) return a.IsDefaultGw ? -1 : 1;
+                if (a.Connected != b.Connected) return a.Connected ? -1 : 1;
+                return string.Compare(a.DisplayName, b.DisplayName, StringComparison.OrdinalIgnoreCase);
+            });
+            return list;
         }
 
         private void CheckRciStatus(string respText)
@@ -1889,7 +2011,13 @@ namespace NetcrazeProfiles
         private CheckBox _chkAuto;
         private CheckBox _chkSaveRouter;
         private CheckBox _chkNotify;
+        private CheckBox _chkCheckUpdates;
+        private CheckBox _chkCycleAll;
         private TextBox _txtProcesses;
+        private TextBox _txtHotkey;
+        private ModernButton _btnClearHotkey;
+        private ModernButton _btnRules;
+        private ModernButton _btnStyles;
         private ModernNumberBox _numPoll;
         private ModernButton _btnOk;
         private ModernButton _btnCancel;
@@ -1899,6 +2027,8 @@ namespace NetcrazeProfiles
         private readonly bool _skipAutoLoad;
         private List<PolicyInfo> _policies = new List<PolicyInfo>();
         private List<HostInfo> _hosts = new List<HostInfo>();
+        private List<AutoRule> _rules = new List<AutoRule>();
+        private List<PolicyStyle> _styles = new List<PolicyStyle>();
 
         public List<PolicyInfo> LoadedPolicies { get { return _policies; } }
         public List<HostInfo> LoadedHosts { get { return _hosts; } }
@@ -1915,6 +2045,20 @@ namespace NetcrazeProfiles
             _skipAutoLoad = skipAutoLoad;
             if (cachedPolicies != null) _policies = new List<PolicyInfo>(cachedPolicies);
             if (cachedHosts != null) _hosts = new List<HostInfo>(cachedHosts);
+            if (cfg.AutoRules != null)
+            {
+                foreach (AutoRule r in cfg.AutoRules)
+                {
+                    if (r != null) _rules.Add(new AutoRule { Processes = r.Processes ?? "", PolicyId = r.PolicyId ?? "", Enabled = r.Enabled });
+                }
+            }
+            if (cfg.PolicyStyles != null)
+            {
+                foreach (PolicyStyle st in cfg.PolicyStyles)
+                {
+                    if (st != null) _styles.Add(new PolicyStyle { PolicyId = st.PolicyId ?? "", Badge = st.Badge ?? "", ColorHex = st.ColorHex ?? "" });
+                }
+            }
 
             Text = L.SettingsTitle;
             Icon = IconFactory.LoadAppIcon();
@@ -2077,10 +2221,94 @@ namespace NetcrazeProfiles
             Controls.Add(WrapTextBox(_txtProcesses, inputX, y, inputW, 46));
             y += 54;
 
+            // Poll interval + Global hotkey side-by-side
             Controls.Add(MakeLabel(L.PollLabel, padX, y + 6, labelW));
             _numPoll = new ModernNumberBox(_palette) { Left = inputX, Top = y, Width = 96, Height = rowH, Minimum = 2, Maximum = 60, Value = 5 };
             Controls.Add(_numPoll);
+
+            Label lblHk = new Label
+            {
+                Text = L.T("Hotkey:", "Хоткей:"),
+                Left = inputX + 106,
+                Top = y + 6,
+                Width = 60,
+                Height = 20,
+                ForeColor = _palette.Text,
+                TextAlign = ContentAlignment.TopRight
+            };
+            Controls.Add(lblHk);
+
+            _txtHotkey = new TextBox { ReadOnly = true, Cursor = Cursors.Hand };
+            _txtHotkey.KeyDown += OnHotkeyKeyDown;
+            Controls.Add(WrapTextBox(_txtHotkey, inputX + 172, y, inputW - 208, rowH));
+
+            _btnClearHotkey = new ModernButton(_palette, false)
+            {
+                Text = "×",
+                Left = inputX + inputW - 30,
+                Top = y,
+                Width = 30,
+                Height = rowH,
+                Font = new Font("Segoe UI", 10.5f, FontStyle.Bold)
+            };
+            _btnClearHotkey.Click += (s, e) => { _txtHotkey.Text = ""; };
+            Controls.Add(_btnClearHotkey);
             y += rowStep;
+
+            // Advanced editors row + cycle-all hotkey option
+            _btnRules = new ModernButton(_palette, false)
+            {
+                Text = GetRulesBtnText(),
+                Left = padX,
+                Top = y,
+                Width = 172,
+                Height = 29
+            };
+            _btnRules.Click += (s, e) =>
+            {
+                using (AutoRulesForm dlg = new AutoRulesForm(_rules, _policies))
+                {
+                    if (dlg.ShowDialog(this) == DialogResult.OK && dlg.ResultRules != null)
+                    {
+                        _rules = dlg.ResultRules;
+                        _btnRules.Text = GetRulesBtnText();
+                    }
+                }
+            };
+            Controls.Add(_btnRules);
+
+            _btnStyles = new ModernButton(_palette, false)
+            {
+                Text = L.T("Icons & Colors...", "Иконки и цвета..."),
+                Left = padX + 182,
+                Top = y,
+                Width = 162,
+                Height = 29
+            };
+            _btnStyles.Click += (s, e) =>
+            {
+                AppConfig tempCfg = new AppConfig { TargetPolicy = _cfg.TargetPolicy, TargetPolicyLabel = _cfg.TargetPolicyLabel, PolicyStyles = _styles };
+                using (PolicyStylesForm dlg = new PolicyStylesForm(tempCfg, _policies))
+                {
+                    if (dlg.ShowDialog(this) == DialogResult.OK && dlg.ResultStyles != null)
+                    {
+                        _styles = dlg.ResultStyles;
+                    }
+                }
+            };
+            Controls.Add(_btnStyles);
+
+            _chkCycleAll = new CheckBox
+            {
+                Text = L.T("Hotkey cycles all", "Хоткей по кругу"),
+                Left = padX + 358,
+                Top = y + 4,
+                Width = fullW - 358,
+                Height = 22,
+                ForeColor = _palette.Text
+            };
+            Controls.Add(_chkCycleAll);
+            y += 38;
 
             _chkSaveRouter = new CheckBox
             {
@@ -2099,11 +2327,22 @@ namespace NetcrazeProfiles
                 Text = L.NotifyCheck,
                 Left = padX,
                 Top = y,
-                Width = fullW,
+                Width = 322,
                 Height = 22,
                 ForeColor = _palette.Text
             };
             Controls.Add(_chkNotify);
+
+            _chkCheckUpdates = new CheckBox
+            {
+                Text = L.T("Check for updates daily", "Проверять обновления"),
+                Left = padX + 332,
+                Top = y,
+                Width = fullW - 332,
+                Height = 22,
+                ForeColor = _palette.Text
+            };
+            Controls.Add(_chkCheckUpdates);
             y += 28;
 
             Font noteFont = new Font("Segoe UI", 8.25f);
@@ -2238,6 +2477,29 @@ namespace NetcrazeProfiles
             }
         }
 
+        private string GetRulesBtnText()
+        {
+            return L.T("Auto-rules (" + _rules.Count + ")...", "Автоправила (" + _rules.Count + ")...");
+        }
+
+        private void OnHotkeyKeyDown(object sender, KeyEventArgs e)
+        {
+            if (e.KeyCode == Keys.Back || e.KeyCode == Keys.Delete)
+            {
+                _txtHotkey.Text = "";
+                e.SuppressKeyPress = true;
+                e.Handled = true;
+                return;
+            }
+            string formatted = HotkeyWindow.FormatKeyEvent(e);
+            if (!string.IsNullOrEmpty(formatted))
+            {
+                _txtHotkey.Text = formatted;
+            }
+            e.SuppressKeyPress = true;
+            e.Handled = true;
+        }
+
         private void LoadFromConfig()
         {
             _txtUrl.Text = _cfg.RouterUrl;
@@ -2261,8 +2523,12 @@ namespace NetcrazeProfiles
             _chkAuto.Checked = _cfg.AutoSwitchEnabled;
             _chkSaveRouter.Checked = _cfg.SaveConfigOnRouter;
             _chkNotify.Checked = _cfg.NotifyOnSwitch;
+            _chkCheckUpdates.Checked = _cfg.CheckUpdates;
+            _chkCycleAll.Checked = _cfg.HotkeyCycleAll;
+            _txtHotkey.Text = _cfg.Hotkey ?? "";
             _txtProcesses.Text = _cfg.WatchedProcesses;
             _numPoll.Value = Math.Max(2, Math.Min(60, _cfg.PollIntervalSec));
+            _btnRules.Text = GetRulesBtnText();
         }
 
         private async Task LoadFromRouterAsync(bool showErrorDialog)
@@ -2338,10 +2604,16 @@ namespace NetcrazeProfiles
             _cfg.AutoSwitchEnabled = _chkAuto.Checked;
             _cfg.SaveConfigOnRouter = _chkSaveRouter.Checked;
             _cfg.NotifyOnSwitch = _chkNotify.Checked;
+            _cfg.CheckUpdates = _chkCheckUpdates.Checked;
+            _cfg.HotkeyCycleAll = _chkCycleAll.Checked;
+            _cfg.Hotkey = _txtHotkey.Text.Trim();
             _cfg.WatchedProcesses = _txtProcesses.Text.Trim();
             _cfg.PollIntervalSec = (int)_numPoll.Value;
+            _cfg.AutoRules = _rules;
+            _cfg.PolicyStyles = _styles;
 
             ConfigStore.Save(_cfg);
+            EventLog.Add(LogLevel.Info, L.T("Settings saved.", "Настройки сохранены."));
             DialogResult = DialogResult.OK;
             Close();
         }
@@ -2352,24 +2624,34 @@ namespace NetcrazeProfiles
         private readonly NotifyIcon _tray;
         private readonly ContextMenuStrip _menu;
         private readonly ToolStripMenuItem _miHeader;
+        private readonly ToolStripMenuItem _miWanInfo;
         private readonly ToolStripMenuItem _miToggle;
         private readonly ToolStripMenuItem _miPolicies;
+        private readonly ToolStripMenuItem _miPinnedHeader;
         private readonly ToolStripMenuItem _miDevices;
         private readonly ToolStripMenuItem _miAuto;
+        private readonly ToolStripMenuItem _miPauseAuto;
+        private readonly ToolStripMenuItem _miPause30;
+        private readonly ToolStripMenuItem _miPause60;
+        private readonly ToolStripMenuItem _miResumeAuto;
+        private readonly ToolStripMenuItem _miRouterActions;
+        private readonly ToolStripMenuItem _miOpenRouter;
+        private readonly ToolStripMenuItem _miCopyIp;
+        private readonly ToolStripMenuItem _miSaveRouterNow;
         private readonly ToolStripMenuItem _miSaveRouter;
         private readonly ToolStripMenuItem _miStartup;
         private readonly ToolStripMenuItem _miLanguage;
         private readonly ToolStripMenuItem _miLangEn;
         private readonly ToolStripMenuItem _miLangRu;
         private readonly ToolStripMenuItem _miLangAuto;
+        private readonly ToolStripMenuItem _miLog;
+        private readonly ToolStripMenuItem _miCheckUpdate;
         private readonly ToolStripMenuItem _miRefresh;
         private readonly ToolStripMenuItem _miSettings;
         private readonly ToolStripMenuItem _miExit;
         private readonly System.Windows.Forms.Timer _timer;
+        private readonly HotkeyWindow _hotkey;
 
-        private readonly Icon _iconXkeen;
-        private readonly Icon _iconDefault;
-        private readonly Icon _iconOther;
         private readonly Icon _iconAuto;
         private readonly Icon _iconUnknown;
 
@@ -2377,13 +2659,23 @@ namespace NetcrazeProfiles
         private KeeneticRciClient _client;
         private List<PolicyInfo> _cachedPolicies = new List<PolicyInfo>();
         private List<HostInfo> _cachedHosts = new List<HostInfo>();
+        private List<WanInfo> _cachedWans = new List<WanInfo>();
+        private List<ToolStripMenuItem> _pinnedMenuItems = new List<ToolStripMenuItem>();
         private string _currentPolicy = "";
+        private string _lastWanIp = "";
         private bool _statusOk = false;
         private bool _busy = false;
         private bool _authPaused = false;
         private bool _autoSwitched = false;
         private string _lastMatchedProc = "";
+        private string _lastAutoPolicy = "";
+        private string _preAutoPolicy = "";
+        private DateTime _autoPauseUntilUtc = DateTime.MinValue;
         private DateTime _lastRouterRefresh = DateTime.MinValue;
+        private DateTime _lastUpdateCheckAttempt = DateTime.MinValue;
+        private FlyoutForm _flyout;
+        private EventLogForm _logForm;
+        private DateTime _lastFlyoutClosedUtc = DateTime.MinValue;
 
         public TrayAppContext()
         {
@@ -2391,19 +2683,29 @@ namespace NetcrazeProfiles
             L.SetLanguage(_cfg.Language);
             RebuildClient();
 
-            _iconXkeen = IconFactory.CreateStatusIcon(Color.FromArgb(16, 185, 129), Color.FromArgb(5, 150, 105), "X");
-            _iconDefault = IconFactory.CreateStatusIcon(Color.FromArgb(59, 130, 246), Color.FromArgb(37, 99, 235), "D");
-            _iconOther = IconFactory.CreateStatusIcon(Color.FromArgb(139, 92, 246), Color.FromArgb(109, 40, 217), "A");
             _iconAuto = IconFactory.CreateStatusIcon(Color.FromArgb(245, 158, 11), Color.FromArgb(217, 119, 6), "P");
             _iconUnknown = IconFactory.CreateStatusIcon(Color.FromArgb(100, 116, 139), Color.FromArgb(71, 85, 105), "?");
+
+            _hotkey = new HotkeyWindow();
+            _hotkey.Pressed += async () => await OnHotkeyPressedAsync();
+            RegisterConfiguredHotkey(false);
 
             _menu = new ContextMenuStrip();
             _menu.Font = new Font("Segoe UI", 9.25f);
             _menu.Padding = new Padding(2, 4, 2, 4);
-            _menu.Opening += (s, e) => ApplyMenuTheme();
+            _menu.Opening += (s, e) =>
+            {
+                ApplyMenuTheme();
+                RebuildPinnedItems();
+                UpdatePauseMenuState();
+                UpdateWanMenuLine();
+            };
 
             _miHeader = new ToolStripMenuItem("") { Enabled = false };
             _miHeader.Font = new Font(_menu.Font, FontStyle.Bold);
+
+            _miWanInfo = new ToolStripMenuItem("") { Enabled = false, Visible = false };
+            _miWanInfo.Font = new Font("Segoe UI", 8.5f);
 
             _miToggle = new ToolStripMenuItem("");
             _miToggle.Click += async (s, e) => await ManualToggleTargetAsync();
@@ -2415,6 +2717,9 @@ namespace NetcrazeProfiles
                 PopulateTargetPoliciesMenu();
             };
 
+            _miPinnedHeader = new ToolStripMenuItem("") { Enabled = false, Visible = false };
+            _miPinnedHeader.Font = new Font("Segoe UI", 8.25f, FontStyle.Bold);
+
             _miDevices = new ToolStripMenuItem("");
             _miDevices.DropDownOpening += (s, e) =>
             {
@@ -2423,13 +2728,38 @@ namespace NetcrazeProfiles
             };
 
             _miAuto = new ToolStripMenuItem("") { CheckOnClick = false, Checked = _cfg.AutoSwitchEnabled };
-            _miAuto.Click += (s, e) =>
+            _miAuto.Click += (s, e) => ToggleAutoEnabled();
+
+            _miPauseAuto = new ToolStripMenuItem("");
+            _miPause30 = new ToolStripMenuItem("");
+            _miPause30.Click += (s, e) => SetAutoPauseMinutes(30);
+            _miPause60 = new ToolStripMenuItem("");
+            _miPause60.Click += (s, e) => SetAutoPauseMinutes(60);
+            _miResumeAuto = new ToolStripMenuItem("");
+            _miResumeAuto.Click += (s, e) => SetAutoPauseMinutes(0);
+            _miPauseAuto.DropDownItems.Add(_miPause30);
+            _miPauseAuto.DropDownItems.Add(_miPause60);
+            _miPauseAuto.DropDownItems.Add(_miResumeAuto);
+            _miPauseAuto.DropDownOpening += (s, e) =>
             {
-                _cfg.AutoSwitchEnabled = !_cfg.AutoSwitchEnabled;
-                _miAuto.Checked = _cfg.AutoSwitchEnabled;
-                if (!_cfg.AutoSwitchEnabled) _autoSwitched = false;
-                ConfigStore.Save(_cfg);
-                UpdateTrayVisuals();
+                ApplySubmenuTheme(_miPauseAuto);
+                UpdatePauseMenuState();
+            };
+
+            _miRouterActions = new ToolStripMenuItem("");
+            _miOpenRouter = new ToolStripMenuItem("");
+            _miOpenRouter.Click += (s, e) => OpenRouterWebUi();
+            _miCopyIp = new ToolStripMenuItem("");
+            _miCopyIp.Click += (s, e) => CopyActiveWanIp();
+            _miSaveRouterNow = new ToolStripMenuItem("");
+            _miSaveRouterNow.Click += async (s, e) => await SaveRouterConfigNowAsync();
+            _miRouterActions.DropDownItems.Add(_miOpenRouter);
+            _miRouterActions.DropDownItems.Add(_miCopyIp);
+            _miRouterActions.DropDownItems.Add(_miSaveRouterNow);
+            _miRouterActions.DropDownOpening += (s, e) =>
+            {
+                ApplySubmenuTheme(_miRouterActions);
+                _miCopyIp.Enabled = !string.IsNullOrEmpty(GetActiveWanIp());
             };
 
             _miSaveRouter = new ToolStripMenuItem("") { CheckOnClick = false, Checked = _cfg.SaveConfigOnRouter };
@@ -2464,6 +2794,12 @@ namespace NetcrazeProfiles
                 UpdateLanguageChecks();
             };
 
+            _miLog = new ToolStripMenuItem("");
+            _miLog.Click += (s, e) => OpenEventLog();
+
+            _miCheckUpdate = new ToolStripMenuItem("");
+            _miCheckUpdate.Click += async (s, e) => await CheckUpdatesAsync(true);
+
             _miRefresh = new ToolStripMenuItem("");
             _miRefresh.Click += async (s, e) => await RefreshStatusAsync(true);
 
@@ -2474,14 +2810,21 @@ namespace NetcrazeProfiles
             _miExit.Click += (s, e) => ExitThread();
 
             _menu.Items.Add(_miHeader);
+            _menu.Items.Add(_miWanInfo);
             _menu.Items.Add(_miToggle);
             _menu.Items.Add(_miPolicies);
+            _menu.Items.Add(_miPinnedHeader);
             _menu.Items.Add(_miDevices);
             _menu.Items.Add(new ToolStripSeparator());
             _menu.Items.Add(_miAuto);
+            _menu.Items.Add(_miPauseAuto);
+            _menu.Items.Add(_miRouterActions);
             _menu.Items.Add(_miSaveRouter);
             _menu.Items.Add(_miStartup);
             _menu.Items.Add(_miLanguage);
+            _menu.Items.Add(new ToolStripSeparator());
+            _menu.Items.Add(_miLog);
+            _menu.Items.Add(_miCheckUpdate);
             _menu.Items.Add(_miRefresh);
             _menu.Items.Add(_miSettings);
             _menu.Items.Add(new ToolStripSeparator());
@@ -2495,7 +2838,7 @@ namespace NetcrazeProfiles
             _tray.Text = "Netcraze Profiles";
             _tray.ContextMenuStrip = _menu;
             _tray.Visible = true;
-            _tray.DoubleClick += async (s, e) => await ManualToggleTargetAsync();
+            _tray.MouseClick += OnTrayMouseClick;
 
             SystemEvents.UserPreferenceChanged += OnUserPreferenceChanged;
 
@@ -2503,6 +2846,8 @@ namespace NetcrazeProfiles
             _timer.Interval = Math.Max(2, _cfg.PollIntervalSec) * 1000;
             _timer.Tick += async (s, e) => await OnTickAsync();
             _timer.Start();
+
+            EventLog.Add(LogLevel.Info, L.T("Netcraze Profiles started (v1.2.0).", "Netcraze Profiles запущено (v1.2.0)."));
 
             if (!IsConfigured())
             {
@@ -2519,6 +2864,301 @@ namespace NetcrazeProfiles
             else
             {
                 Task unused = RefreshStatusAsync(false);
+            }
+        }
+
+        private void OnTrayMouseClick(object sender, MouseEventArgs e)
+        {
+            if (e.Button != MouseButtons.Left) return;
+            if (_flyout != null && !_flyout.IsDisposed)
+            {
+                _flyout.Close();
+                return;
+            }
+            if ((DateTime.UtcNow - _lastFlyoutClosedUtc).TotalMilliseconds < 220) return;
+            ShowFlyout();
+        }
+
+        private void ShowFlyout()
+        {
+            _flyout = new FlyoutForm(
+                _cfg,
+                _cachedPolicies,
+                _currentPolicy,
+                _cachedWans,
+                _statusOk,
+                _authPaused,
+                _autoSwitched,
+                _lastMatchedProc,
+                _autoPauseUntilUtc,
+                async (polId, label) =>
+                {
+                    if (_busy) return;
+                    _autoSwitched = false;
+                    await SetTargetPolicyInternalAsync(polId, L.SwitchedToPrefix + label);
+                },
+                ToggleAutoEnabled,
+                SetAutoPauseMinutes,
+                OpenRouterWebUi,
+                OpenEventLog,
+                async () => await RefreshStatusAsync(true),
+                async () => await OpenSettingsAsync());
+            _flyout.FormClosed += (s, e) =>
+            {
+                _lastFlyoutClosedUtc = DateTime.UtcNow;
+                _flyout = null;
+            };
+            _flyout.Show();
+            _flyout.Activate();
+        }
+
+        private void RegisterConfiguredHotkey(bool logWarning)
+        {
+            bool ok = _hotkey.Register(_cfg.Hotkey);
+            if (!ok && logWarning && !string.IsNullOrWhiteSpace(_cfg.Hotkey))
+            {
+                EventLog.Add(LogLevel.Warning, L.T("Could not register hotkey: ", "Не удалось зарегистрировать хоткей: ") + _cfg.Hotkey);
+                ShowTip("Netcraze Profiles", L.T("Hotkey is busy: ", "Хоткей занят другой программой: ") + _cfg.Hotkey, ToolTipIcon.Warning);
+            }
+            else if (ok && !string.IsNullOrWhiteSpace(_cfg.Hotkey))
+            {
+                EventLog.Add(LogLevel.Info, L.T("Hotkey active: ", "Хоткей активен: ") + _cfg.Hotkey);
+            }
+        }
+
+        private async Task OnHotkeyPressedAsync()
+        {
+            if (!IsConfigured() || _busy) return;
+            if (_cfg.HotkeyCycleAll)
+            {
+                List<PolicyInfo> all = new List<PolicyInfo>();
+                all.Add(new PolicyInfo { Id = "", Description = L.DefaultPolicy });
+                foreach (PolicyInfo p in _cachedPolicies)
+                {
+                    if (p != null && !string.IsNullOrEmpty(p.Id)) all.Add(p);
+                }
+                if (all.Count < 2)
+                {
+                    await ManualToggleTargetAsync();
+                    return;
+                }
+                int curIdx = 0;
+                for (int i = 0; i < all.Count; i++)
+                {
+                    if (string.Equals(all[i].Id, _currentPolicy ?? "", StringComparison.OrdinalIgnoreCase))
+                    {
+                        curIdx = i;
+                        break;
+                    }
+                }
+                PolicyInfo next = all[(curIdx + 1) % all.Count];
+                string label = string.IsNullOrEmpty(next.Id) ? L.DefaultPolicy : (string.IsNullOrWhiteSpace(next.Description) ? next.Id : next.Description);
+                _autoSwitched = false;
+                EventLog.Add(LogLevel.Info, L.T("Hotkey cycle → ", "Хоткей → ") + label);
+                await SetTargetPolicyInternalAsync(next.Id, L.SwitchedToPrefix + label);
+            }
+            else
+            {
+                EventLog.Add(LogLevel.Info, L.T("Hotkey toggle pressed.", "Нажат хоткей переключения."));
+                await ManualToggleTargetAsync();
+            }
+        }
+
+        private void ToggleAutoEnabled()
+        {
+            _cfg.AutoSwitchEnabled = !_cfg.AutoSwitchEnabled;
+            _miAuto.Checked = _cfg.AutoSwitchEnabled;
+            if (!_cfg.AutoSwitchEnabled)
+            {
+                _autoSwitched = false;
+                _autoPauseUntilUtc = DateTime.MinValue;
+            }
+            ConfigStore.Save(_cfg);
+            EventLog.Add(LogLevel.Info, _cfg.AutoSwitchEnabled
+                ? L.T("Auto-switch enabled.", "Автопереключение включено.")
+                : L.T("Auto-switch disabled.", "Автопереключение выключено."));
+            UpdateTrayVisuals();
+        }
+
+        private void SetAutoPauseMinutes(int minutes)
+        {
+            if (minutes <= 0)
+            {
+                _autoPauseUntilUtc = DateTime.MinValue;
+                EventLog.Add(LogLevel.Info, L.T("Auto-switch resumed.", "Автопереключение возобновлено."));
+            }
+            else
+            {
+                _autoPauseUntilUtc = DateTime.UtcNow.AddMinutes(minutes);
+                _autoSwitched = false;
+                EventLog.Add(LogLevel.Info, L.T("Auto-switch paused for " + minutes + " min.", "Автопереключение на паузе (" + minutes + " мин)."));
+            }
+            UpdatePauseMenuState();
+            UpdateTrayVisuals();
+        }
+
+        private void UpdatePauseMenuState()
+        {
+            bool paused = _autoPauseUntilUtc > DateTime.UtcNow;
+            if (paused)
+            {
+                int mins = Math.Max(1, (int)Math.Ceiling((_autoPauseUntilUtc - DateTime.UtcNow).TotalMinutes));
+                _miPauseAuto.Text = L.T("Auto paused (" + mins + "m left)", "Пауза авто (осталось " + mins + "м)");
+                _miResumeAuto.Enabled = true;
+            }
+            else
+            {
+                _miPauseAuto.Text = L.T("Pause auto-switch", "Пауза автопереключения");
+                _miResumeAuto.Enabled = false;
+            }
+        }
+
+        private string GetActiveWanIp()
+        {
+            foreach (WanInfo w in _cachedWans)
+            {
+                if (w.IsDefaultGw && w.Connected && !string.IsNullOrWhiteSpace(w.Ip)) return w.Ip;
+            }
+            foreach (WanInfo w in _cachedWans)
+            {
+                if (w.Connected && !string.IsNullOrWhiteSpace(w.Ip)) return w.Ip;
+            }
+            return "";
+        }
+
+        private void UpdateWanMenuLine()
+        {
+            WanInfo primary = null;
+            foreach (WanInfo w in _cachedWans)
+            {
+                if (w.IsDefaultGw && w.Connected) { primary = w; break; }
+            }
+            if (primary == null)
+            {
+                foreach (WanInfo w in _cachedWans)
+                {
+                    if (w.Connected && !string.IsNullOrWhiteSpace(w.Ip)) { primary = w; break; }
+                }
+            }
+            if (primary != null)
+            {
+                string ipPart = string.IsNullOrWhiteSpace(primary.Ip) ? "" : " • " + primary.Ip;
+                _miWanInfo.Text = "WAN: " + primary.DisplayName + ipPart;
+                _miWanInfo.Visible = true;
+            }
+            else
+            {
+                _miWanInfo.Visible = false;
+            }
+        }
+
+        private void OpenRouterWebUi()
+        {
+            if (string.IsNullOrWhiteSpace(_cfg.RouterUrl)) return;
+            try
+            {
+                Process.Start(_cfg.RouterUrl);
+                EventLog.Add(LogLevel.Info, L.T("Opened router web UI.", "Открыт веб-интерфейс роутера."));
+            }
+            catch (Exception ex)
+            {
+                EventLog.Add(LogLevel.Error, ex.Message);
+            }
+        }
+
+        private void CopyActiveWanIp()
+        {
+            string ip = GetActiveWanIp();
+            if (string.IsNullOrEmpty(ip)) return;
+            try
+            {
+                Clipboard.SetText(ip);
+                EventLog.Add(LogLevel.Info, L.T("Copied WAN IP: ", "Скопирован WAN IP: ") + ip);
+                ShowTip("Netcraze Profiles", L.T("Copied IP: ", "Скопирован IP: ") + ip, ToolTipIcon.Info);
+            }
+            catch
+            {
+            }
+        }
+
+        private async Task SaveRouterConfigNowAsync()
+        {
+            if (!IsConfigured() || _busy) return;
+            _busy = true;
+            try
+            {
+                await _client.SaveConfigurationAsync();
+                EventLog.Add(LogLevel.Success, L.T("Router configuration saved.", "Конфигурация роутера сохранена."));
+                ShowTip("Netcraze Profiles", L.T("Router config saved.", "Конфиг на роутере сохранён."), ToolTipIcon.Info);
+            }
+            catch (Exception ex)
+            {
+                EventLog.Add(LogLevel.Error, ex.Message);
+                ShowTip(L.ErrTitle, ex.Message, ToolTipIcon.Error);
+            }
+            finally
+            {
+                _busy = false;
+            }
+        }
+
+        private void OpenEventLog()
+        {
+            if (_logForm != null && !_logForm.IsDisposed)
+            {
+                _logForm.BringToFront();
+                _logForm.Activate();
+                return;
+            }
+            _logForm = new EventLogForm();
+            _logForm.FormClosed += (s, e) => { _logForm = null; };
+            _logForm.Show();
+        }
+
+        private async Task CheckUpdatesAsync(bool manual)
+        {
+            _lastUpdateCheckAttempt = DateTime.UtcNow;
+            UpdateCheckResult res = await UpdateChecker.CheckAsync();
+            _cfg.LastUpdateCheckUtc = DateTime.UtcNow.ToString("o", CultureInfo.InvariantCulture);
+            try { ConfigStore.Save(_cfg); } catch { }
+
+            if (!string.IsNullOrEmpty(res.Error))
+            {
+                EventLog.Add(LogLevel.Warning, L.T("Update check failed: ", "Ошибка проверки обновлений: ") + res.Error);
+                if (manual) MessageBox.Show(res.Error, "Netcraze Profiles", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+
+            if (res.HasUpdate)
+            {
+                string msg = L.T(
+                    "New version available: v" + res.LatestVersion + " (current: v" + res.CurrentVersion + ")",
+                    "Доступна новая версия: v" + res.LatestVersion + " (текущая: v" + res.CurrentVersion + ")");
+                EventLog.Add(LogLevel.Success, msg);
+                if (manual)
+                {
+                    DialogResult dr = MessageBox.Show(
+                        msg + L.T("\n\nOpen download page on GitHub?", "\n\nОткрыть страницу скачивания на GitHub?"),
+                        "Netcraze Profiles",
+                        MessageBoxButtons.YesNo,
+                        MessageBoxIcon.Information);
+                    if (dr == DialogResult.Yes)
+                    {
+                        try { Process.Start(res.ReleaseUrl); } catch { }
+                    }
+                }
+                else
+                {
+                    ShowTip("Netcraze Profiles", msg, ToolTipIcon.Info);
+                }
+            }
+            else if (manual)
+            {
+                string msg = L.T(
+                    "You are running the latest version (v" + res.CurrentVersion + ").",
+                    "Установлена актуальная версия (v" + res.CurrentVersion + ").");
+                EventLog.Add(LogLevel.Info, msg);
+                MessageBox.Show(msg, "Netcraze Profiles", MessageBoxButtons.OK, MessageBoxIcon.Information);
             }
         }
 
@@ -2566,14 +3206,25 @@ namespace NetcrazeProfiles
         private void ApplyLocalization()
         {
             _miPolicies.Text = L.SelectPolicy;
+            _miPinnedHeader.Text = L.T("Pinned devices", "Закреплённые устройства");
             _miDevices.Text = L.OtherDevices;
             _miAuto.Text = L.MenuAutoP2P;
+            _miPause30.Text = L.T("For 30 minutes", "На 30 минут");
+            _miPause60.Text = L.T("For 1 hour", "На 1 час");
+            _miResumeAuto.Text = L.T("Resume now", "Возобновить сейчас");
+            _miRouterActions.Text = L.T("Router", "Роутер");
+            _miOpenRouter.Text = L.T("Open web interface", "Открыть веб-панель");
+            _miCopyIp.Text = L.T("Copy active WAN IP", "Скопировать WAN IP");
+            _miSaveRouterNow.Text = L.T("Save config now", "Сохранить конфиг сейчас");
             _miSaveRouter.Text = L.MenuSaveRouter;
             _miStartup.Text = L.MenuStartup;
             _miLanguage.Text = L.MenuLanguage;
+            _miLog.Text = L.T("Event log...", "Журнал событий...");
+            _miCheckUpdate.Text = L.T("Check for updates", "Проверить обновления");
             _miRefresh.Text = L.MenuRefresh;
             _miSettings.Text = L.MenuSettings;
             _miExit.Text = L.MenuExit;
+            UpdatePauseMenuState();
             UpdateLanguageChecks();
         }
 
@@ -2612,10 +3263,13 @@ namespace NetcrazeProfiles
                    string.Equals(policy ?? "", _cfg.TargetPolicy, StringComparison.OrdinalIgnoreCase);
         }
 
-        private string FindRunningWatchedProcess()
+        private bool FindAutoMatch(out string procName, out string targetPolicyId)
         {
-            List<string> watched = _cfg.GetWatchedProcessList();
-            if (watched.Count == 0) return "";
+            procName = "";
+            targetPolicyId = "";
+
+            HashSet<string> running = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            Dictionary<string, string> originalCase = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             try
             {
                 Process[] procs = Process.GetProcesses();
@@ -2623,29 +3277,72 @@ namespace NetcrazeProfiles
                 {
                     try
                     {
-                        string pname = p.ProcessName.ToLowerInvariant();
-                        for (int i = 0; i < watched.Count; i++)
+                        string pname = p.ProcessName;
+                        if (!string.IsNullOrEmpty(pname))
                         {
-                            if (pname == watched[i]) return p.ProcessName;
+                            string low = pname.ToLowerInvariant();
+                            running.Add(low);
+                            if (!originalCase.ContainsKey(low)) originalCase[low] = pname;
                         }
                     }
-                    catch
-                    {
-                    }
-                    finally
-                    {
-                        p.Dispose();
-                    }
+                    catch { }
+                    finally { p.Dispose(); }
                 }
             }
             catch
             {
+                return false;
             }
-            return "";
+
+            // 1. Custom process -> policy rules take priority
+            if (_cfg.AutoRules != null)
+            {
+                foreach (AutoRule rule in _cfg.AutoRules)
+                {
+                    if (rule == null || !rule.Enabled) continue;
+                    foreach (string name in rule.GetProcessList())
+                    {
+                        if (running.Contains(name))
+                        {
+                            procName = originalCase.ContainsKey(name) ? originalCase[name] : name;
+                            targetPolicyId = rule.PolicyId ?? "";
+                            return true;
+                        }
+                    }
+                }
+            }
+
+            // 2. Fallback P2P watched list -> Default policy
+            if (HasCustomTargetPolicy())
+            {
+                foreach (string name in _cfg.GetWatchedProcessList())
+                {
+                    if (running.Contains(name))
+                    {
+                        procName = originalCase.ContainsKey(name) ? originalCase[name] : name;
+                        targetPolicyId = "";
+                        return true;
+                    }
+                }
+            }
+
+            return false;
         }
 
         private async Task OnTickAsync()
         {
+            // Silent 24h update check
+            if (_cfg.CheckUpdates && (DateTime.UtcNow - _lastUpdateCheckAttempt).TotalHours >= 1)
+            {
+                DateTime lastUtc = DateTime.MinValue;
+                if (!string.IsNullOrEmpty(_cfg.LastUpdateCheckUtc))
+                    DateTime.TryParse(_cfg.LastUpdateCheckUtc, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out lastUtc);
+                if ((DateTime.UtcNow - lastUtc).TotalHours >= 24)
+                {
+                    Task unused = CheckUpdatesAsync(false);
+                }
+            }
+
             if (!IsConfigured() || _busy || _authPaused) return;
 
             if ((DateTime.UtcNow - _lastRouterRefresh).TotalSeconds >= 10)
@@ -2653,17 +3350,25 @@ namespace NetcrazeProfiles
                 await RefreshStatusAsync(false);
             }
 
-            if (!_cfg.AutoSwitchEnabled || !_statusOk || _authPaused || !HasCustomTargetPolicy()) return;
+            if (!_cfg.AutoSwitchEnabled || !_statusOk || _authPaused) return;
+            if (_autoPauseUntilUtc > DateTime.UtcNow) return;
 
-            string proc = FindRunningWatchedProcess();
-            if (!string.IsNullOrEmpty(proc))
+            string proc;
+            string rulePolicy;
+            bool matched = FindAutoMatch(out proc, out rulePolicy);
+            if (matched)
             {
-                if (string.IsNullOrEmpty(_lastMatchedProc) && IsOnTargetPolicy(_currentPolicy))
+                bool needSwitch = !_autoSwitched ||
+                                  !string.Equals(_lastAutoPolicy ?? "", rulePolicy ?? "", StringComparison.OrdinalIgnoreCase);
+                if (needSwitch && !string.Equals(_currentPolicy ?? "", rulePolicy ?? "", StringComparison.OrdinalIgnoreCase))
                 {
+                    if (!_autoSwitched) _preAutoPolicy = _currentPolicy ?? "";
                     _lastMatchedProc = proc;
-                    bool ok = await SetTargetPolicyInternalAsync("", L.T(
-                        "Detected \"" + proc + "\" — switched to Default",
-                        "Обнаружен процесс «" + proc + "» — переключено на Default"));
+                    _lastAutoPolicy = rulePolicy ?? "";
+                    string polName = GetPolicyDisplayName(rulePolicy);
+                    bool ok = await SetTargetPolicyInternalAsync(rulePolicy, L.T(
+                        "Detected \"" + proc + "\" — switched to " + polName,
+                        "Обнаружен процесс «" + proc + "» — переключено на " + polName));
                     if (ok) _autoSwitched = true;
                 }
                 else
@@ -2676,12 +3381,15 @@ namespace NetcrazeProfiles
                 _lastMatchedProc = "";
                 if (_autoSwitched)
                 {
+                    string restorePolicy = HasCustomTargetPolicy() ? _cfg.TargetPolicy : _preAutoPolicy;
                     _autoSwitched = false;
-                    if (!IsOnTargetPolicy(_currentPolicy))
+                    _lastAutoPolicy = "";
+                    if (!string.Equals(_currentPolicy ?? "", restorePolicy ?? "", StringComparison.OrdinalIgnoreCase))
                     {
-                        await SetTargetPolicyInternalAsync(_cfg.TargetPolicy, L.T(
-                            "P2P apps closed — restored to " + GetTargetPolicyDisplay(),
-                            "P2P-приложения закрыты — возвращено на " + GetTargetPolicyDisplay()));
+                        string restoreName = GetPolicyDisplayName(restorePolicy);
+                        await SetTargetPolicyInternalAsync(restorePolicy, L.T(
+                            "Apps closed — restored to " + restoreName,
+                            "Процессы закрыты — возвращено на " + restoreName));
                     }
                 }
             }
@@ -2704,13 +3412,20 @@ namespace NetcrazeProfiles
             try
             {
                 _cachedHosts = await _client.GetHostsAsync();
+                try { _cachedPolicies = await _client.GetPoliciesAsync(); } catch { }
                 try
                 {
-                    _cachedPolicies = await _client.GetPoliciesAsync();
+                    _cachedWans = await _client.GetWanInterfacesAsync();
+                    string newIp = GetActiveWanIp();
+                    if (!string.IsNullOrEmpty(newIp) && !string.Equals(newIp, _lastWanIp, StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (!string.IsNullOrEmpty(_lastWanIp))
+                            EventLog.Add(LogLevel.Info, L.T("WAN IP changed: ", "WAN IP изменился: ") + _lastWanIp + " → " + newIp);
+                        _lastWanIp = newIp;
+                    }
                 }
-                catch
-                {
-                }
+                catch { }
+
                 string targetMac = NetworkHelper.NormalizeMac(_cfg.TargetMac);
                 _currentPolicy = "";
                 foreach (HostInfo h in _cachedHosts)
@@ -2730,6 +3445,7 @@ namespace NetcrazeProfiles
             {
                 _statusOk = false;
                 if (IsAuthError(ex)) _authPaused = true;
+                EventLog.Add(_authPaused ? LogLevel.Warning : LogLevel.Error, ex.Message);
                 if (notifyOnError || _authPaused)
                 {
                     string extra = _authPaused ? L.AuthPausedHint : "";
@@ -2756,13 +3472,9 @@ namespace NetcrazeProfiles
             if (!HasCustomTargetPolicy())
             {
                 if (!string.IsNullOrEmpty(_currentPolicy))
-                {
                     await SetTargetPolicyInternalAsync("", L.SwitchedToPrefix + L.DefaultPolicy);
-                }
                 else
-                {
                     await OpenSettingsAsync();
-                }
                 return;
             }
             string nextPolicy = IsOnTargetPolicy(_currentPolicy) ? "" : _cfg.TargetPolicy;
@@ -2779,6 +3491,7 @@ namespace NetcrazeProfiles
                 _currentPolicy = effective;
                 _statusOk = true;
                 _lastRouterRefresh = DateTime.UtcNow;
+                EventLog.Add(LogLevel.Success, message);
                 if (_cfg.NotifyOnSwitch)
                 {
                     ShowTip("Netcraze Profiles", message, ToolTipIcon.Info);
@@ -2789,6 +3502,7 @@ namespace NetcrazeProfiles
             {
                 _statusOk = false;
                 if (IsAuthError(ex)) _authPaused = true;
+                EventLog.Add(LogLevel.Error, ex.Message);
                 ShowTip(L.ErrTitle, ex.Message, ToolTipIcon.Error);
                 return false;
             }
@@ -2842,6 +3556,98 @@ namespace NetcrazeProfiles
             return items;
         }
 
+        private ToolStripMenuItem BuildDeviceMenuItem(HostInfo host, bool isPinnedSection)
+        {
+            HostInfo h = host;
+            string targetMac = NetworkHelper.NormalizeMac(_cfg.TargetMac);
+            string suffix = " — " + GetPolicyDisplayName(h.Policy);
+            string prefix = isPinnedSection ? "★ " : (h.Active ? "● " : "○ ");
+            ToolStripMenuItem devMenu = new ToolStripMenuItem(prefix + h.DisplayName + suffix)
+            {
+                Checked = !isPinnedSection && string.Equals(h.Mac, targetMac, StringComparison.OrdinalIgnoreCase)
+            };
+            devMenu.DropDownOpening += (s, e) => ApplySubmenuTheme(devMenu);
+
+            foreach (ToolStripMenuItem pi in BuildPolicyItems(h.Policy, async (polId, label) =>
+            {
+                if (_busy) return;
+                _busy = true;
+                try
+                {
+                    string eff = await _client.SetHostPolicyAsync(h.Mac, polId, _cfg.SaveConfigOnRouter);
+                    h.Policy = eff;
+                    if (string.Equals(h.Mac, targetMac, StringComparison.OrdinalIgnoreCase))
+                    {
+                        _currentPolicy = eff;
+                        _autoSwitched = false;
+                    }
+                    string devName = string.IsNullOrWhiteSpace(h.Name) ? h.Mac : h.Name;
+                    string msg = devName + " → " + GetPolicyDisplayName(eff);
+                    EventLog.Add(LogLevel.Success, msg);
+                    if (_cfg.NotifyOnSwitch)
+                        ShowTip("Netcraze Profiles", msg, ToolTipIcon.Info);
+                }
+                catch (Exception ex)
+                {
+                    if (IsAuthError(ex)) _authPaused = true;
+                    EventLog.Add(LogLevel.Error, ex.Message);
+                    ShowTip(L.ErrTitle, ex.Message, ToolTipIcon.Error);
+                }
+                finally
+                {
+                    _busy = false;
+                    UpdateTrayVisuals();
+                }
+            }))
+            {
+                devMenu.DropDownItems.Add(pi);
+            }
+
+            devMenu.DropDownItems.Add(new ToolStripSeparator());
+            bool pinned = _cfg.IsPinned(h.Mac);
+            ToolStripMenuItem miPin = new ToolStripMenuItem(
+                pinned ? L.T("Unpin device", "Открепить устройство") : L.T("Pin device to top", "Закрепить вверху меню"));
+            miPin.Click += (s, e) =>
+            {
+                _cfg.TogglePin(h.Mac);
+                ConfigStore.Save(_cfg);
+                EventLog.Add(LogLevel.Info, (pinned ? L.T("Unpinned: ", "Откреплено: ") : L.T("Pinned: ", "Закреплено: ")) + h.DisplayName);
+            };
+            devMenu.DropDownItems.Add(miPin);
+            return devMenu;
+        }
+
+        private void RebuildPinnedItems()
+        {
+            foreach (ToolStripMenuItem old in _pinnedMenuItems)
+            {
+                _menu.Items.Remove(old);
+                old.Dispose();
+            }
+            _pinnedMenuItems.Clear();
+
+            List<HostInfo> pinned = new List<HostInfo>();
+            foreach (HostInfo h in _cachedHosts)
+            {
+                if (_cfg.IsPinned(h.Mac)) pinned.Add(h);
+            }
+
+            if (pinned.Count == 0)
+            {
+                _miPinnedHeader.Visible = false;
+                return;
+            }
+
+            _miPinnedHeader.Visible = true;
+            int insertIdx = _menu.Items.IndexOf(_miPinnedHeader) + 1;
+            foreach (HostInfo h in pinned)
+            {
+                ToolStripMenuItem item = BuildDeviceMenuItem(h, true);
+                _menu.Items.Insert(insertIdx++, item);
+                _pinnedMenuItems.Add(item);
+            }
+        }
+
         private void PopulateTargetPoliciesMenu()
         {
             _miPolicies.DropDownItems.Clear();
@@ -2869,51 +3675,9 @@ namespace NetcrazeProfiles
                 _miDevices.DropDownItems.Add(new ToolStripMenuItem(L.EmptyDevices) { Enabled = false });
                 return;
             }
-            string targetMac = NetworkHelper.NormalizeMac(_cfg.TargetMac);
             foreach (HostInfo host in _cachedHosts)
             {
-                HostInfo h = host;
-                string suffix = " — " + GetPolicyDisplayName(h.Policy);
-                string text = (h.Active ? "● " : "○ ") + h.DisplayName + suffix;
-                ToolStripMenuItem devMenu = new ToolStripMenuItem(text)
-                {
-                    Checked = string.Equals(h.Mac, targetMac, StringComparison.OrdinalIgnoreCase)
-                };
-                devMenu.DropDownOpening += (s, e) => ApplySubmenuTheme(devMenu);
-                foreach (ToolStripMenuItem pi in BuildPolicyItems(h.Policy, async (polId, label) =>
-                {
-                    if (_busy) return;
-                    _busy = true;
-                    try
-                    {
-                        string eff = await _client.SetHostPolicyAsync(h.Mac, polId, _cfg.SaveConfigOnRouter);
-                        h.Policy = eff;
-                        if (string.Equals(h.Mac, targetMac, StringComparison.OrdinalIgnoreCase))
-                        {
-                            _currentPolicy = eff;
-                            _autoSwitched = false;
-                        }
-                        if (_cfg.NotifyOnSwitch)
-                        {
-                            string devName = string.IsNullOrWhiteSpace(h.Name) ? h.Mac : h.Name;
-                            ShowTip("Netcraze Profiles", devName + " → " + GetPolicyDisplayName(eff), ToolTipIcon.Info);
-                        }
-                    }
-                    catch (Exception ex)
-                    {
-                        if (IsAuthError(ex)) _authPaused = true;
-                        ShowTip(L.ErrTitle, ex.Message, ToolTipIcon.Error);
-                    }
-                    finally
-                    {
-                        _busy = false;
-                        UpdateTrayVisuals();
-                    }
-                }))
-                {
-                    devMenu.DropDownItems.Add(pi);
-                }
-                _miDevices.DropDownItems.Add(devMenu);
+                _miDevices.DropDownItems.Add(BuildDeviceMenuItem(host, false));
             }
         }
 
@@ -2938,38 +3702,33 @@ namespace NetcrazeProfiles
                 return;
             }
 
-            bool onXkeen = IsOnTargetPolicy(_currentPolicy);
+            bool onTarget = IsOnTargetPolicy(_currentPolicy);
             bool onDefault = string.IsNullOrEmpty(_currentPolicy);
             string polLabel = GetPolicyDisplayName(_currentPolicy);
 
-            if (_autoSwitched && !onXkeen)
+            if (_autoSwitched)
             {
                 _tray.Icon = _iconAuto;
-                string procInfo = string.IsNullOrEmpty(_lastMatchedProc) ? "P2P" : _lastMatchedProc;
+                string procInfo = string.IsNullOrEmpty(_lastMatchedProc) ? "Auto" : _lastMatchedProc;
                 _tray.Text = TrimTooltip("Netcraze Profiles: " + polLabel + " (" + procInfo + ")");
                 _miHeader.Text = dev + " • " + polLabel + " (" + L.AutoLabel + ": " + procInfo + ")";
-                _miToggle.Text = L.ReturnToPrefix + GetTargetPolicyDisplay();
-            }
-            else if (onXkeen)
-            {
-                _tray.Icon = _iconXkeen;
-                _tray.Text = TrimTooltip("Netcraze Profiles: " + polLabel + " (" + dev + ")");
-                _miHeader.Text = dev + " • " + polLabel;
-                _miToggle.Text = L.SwitchToDefault;
-            }
-            else if (onDefault)
-            {
-                _tray.Icon = _iconDefault;
-                _tray.Text = TrimTooltip("Netcraze Profiles: Default (" + dev + ")");
-                _miHeader.Text = dev + " • Default";
-                _miToggle.Text = HasCustomTargetPolicy() ? (L.SwitchToPrefix + GetTargetPolicyDisplay()) : L.Configure;
+                _miToggle.Text = HasCustomTargetPolicy()
+                    ? (onTarget ? L.SwitchToDefault : (L.ReturnToPrefix + GetTargetPolicyDisplay()))
+                    : L.SwitchToDefault;
             }
             else
             {
-                _tray.Icon = _iconOther;
+                Color color = PolicyStyleHelper.ResolveColor(_cfg, _currentPolicy);
+                string badge = PolicyStyleHelper.ResolveBadge(_cfg, _currentPolicy, polLabel);
+                _tray.Icon = PolicyStyleHelper.GetOrCreateIcon(color, badge);
                 _tray.Text = TrimTooltip("Netcraze Profiles: " + polLabel + " (" + dev + ")");
                 _miHeader.Text = dev + " • " + polLabel;
-                _miToggle.Text = HasCustomTargetPolicy() ? (L.SwitchToPrefix + GetTargetPolicyDisplay()) : L.SwitchToDefault;
+                if (onTarget)
+                    _miToggle.Text = L.SwitchToDefault;
+                else if (onDefault)
+                    _miToggle.Text = HasCustomTargetPolicy() ? (L.SwitchToPrefix + GetTargetPolicyDisplay()) : L.Configure;
+                else
+                    _miToggle.Text = HasCustomTargetPolicy() ? (L.SwitchToPrefix + GetTargetPolicyDisplay()) : L.SwitchToDefault;
             }
         }
 
@@ -2998,8 +3757,10 @@ namespace NetcrazeProfiles
                     _miSaveRouter.Checked = _cfg.SaveConfigOnRouter;
                     _timer.Interval = Math.Max(2, _cfg.PollIntervalSec) * 1000;
                     _autoSwitched = false;
+                    _lastAutoPolicy = "";
                     _authPaused = false;
                     _lastMatchedProc = "";
+                    RegisterConfiguredHotkey(true);
                     ApplyLocalization();
                     ApplyMenuTheme();
                     RebuildClient();
@@ -3011,16 +3772,17 @@ namespace NetcrazeProfiles
         protected override void ExitThreadCore()
         {
             SystemEvents.UserPreferenceChanged -= OnUserPreferenceChanged;
+            _hotkey.Dispose();
             _timer.Stop();
             _timer.Dispose();
+            if (_flyout != null && !_flyout.IsDisposed) _flyout.Close();
+            if (_logForm != null && !_logForm.IsDisposed) _logForm.Close();
             _tray.Visible = false;
             _tray.Dispose();
             _menu.Dispose();
-            _iconXkeen.Dispose();
-            _iconDefault.Dispose();
-            _iconOther.Dispose();
             _iconAuto.Dispose();
             _iconUnknown.Dispose();
+            PolicyStyleHelper.DisposeCache();
             if (_client != null) _client.Dispose();
             base.ExitThreadCore();
         }

@@ -8,7 +8,7 @@ set CSC=C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe
   /r:System.Net.Http.dll ^
   /r:System.Security.dll ^
   /r:System.Web.Extensions.dll ^
-  "%~dp0NetcrazeProfiles.cs"
+  "%~dp0*.cs"
 if errorlevel 1 (
   echo Build FAILED
   exit /b 1

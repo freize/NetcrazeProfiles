@@ -4,20 +4,17 @@ Lightweight Windows system tray utility (C# / WinForms, ~75 KB, zero external de
 
 ## Features
 
-- **Native Windows 11 look & feel** — automatically adapts to your Windows **Light / Dark theme** and **Accent Color**, with DWM dark title bar, rounded corners, custom tray menu renderer, and embedded multi-size app icon.
+- **Windows 11 Quick Flyout (left-click)** — sleek rounded card above the taskbar with custom policy tiles, active WAN IP copy button, auto-switch toggle/pause, and quick actions (Router UI, Event Log, Refresh, Settings). Right-click opens the full classic menu.
+- **Native Windows 11 look & feel** — automatically adapts to your Windows **Light / Dark theme** and **Accent Color**, with DWM dark title bar, rounded corners, custom dropdown/stepper controls, and embedded multi-size app icon.
+- **Custom icons & colors per policy** — assign any badge letter (1–2 chars) and color swatch to every policy including `Default`.
+- **Global hotkeys** — toggle between your primary policy and `Default` (or cycle through all policies) from any app (`Ctrl+Alt+P` by default, configurable in Settings).
+- **Flexible auto-switch rules** — define custom `process → policy` rules in addition to the P2P/torrent → `Default` list, with one-click **Pause 30m / 1h** override.
+- **Pinned LAN devices** — pin favorite devices (TV, console, phone) to the top level of the tray menu while keeping all others under **Other devices**.
+- **WAN status & quick router actions** — view active WAN interface & IP, copy IP, open the router web UI, or save router configuration (`system configuration save`) on demand.
+- **Event Log & GitHub Update Checker** — built-in live log viewer (never logs tokens/passwords) and daily/manual update check against GitHub Releases.
 - **English & Russian UI** — English by default, switchable anytime to **Русский** or **Auto (Windows)** right from the tray menu or Settings.
-- **One-click toggle** (double-click tray icon) between your primary policy (e.g. XKeen) and the `Default` policy.
-- **Multi-policy & multi-device switching** — switch this PC or any LAN device to any router policy/ISP on the fly.
-- **Automatic P2P / torrent bypass** — automatically moves this PC to `Default` while watched processes are running (`qbittorrent`, `lgc`, `wgc`, `utorrent`, `bittorrent`, `transmission-qt`, `deluge`, `tixati`, `mediaget`) and restores the primary policy afterward. Manual overrides always take priority.
-- **Color-coded tray badges:**
-  - 🟢 **X** — primary policy
-  - 🔵 **D** — `Default` policy
-  - 🟣 **A** — another router policy
-  - 🟠 **P** — auto-switched to `Default` (P2P process detected)
-  - ⚪ **?** — unconfigured or offline
 - **Encrypted local storage** — Access Token (`X-NDMA-TKN`) and password are encrypted with **Windows DPAPI** (`%APPDATA%\NetcrazeProfiles\config.json`).
 - **Anti-lockout guard** — pauses background polling after any `401`/`403` auth error until manually refreshed or saved.
-- Optional router config persistence (`system configuration save`) and **Start with Windows**.
 
 ## Download or Build
 

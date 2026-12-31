@@ -1,0 +1,1121 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Text;
+using System.Threading.Tasks;
+using System.Windows.Forms;
+
+namespace NetcrazeProfiles
+{
+    public class PolicyTile : Control
+    {
+        private readonly ThemePalette _p;
+        private readonly Color _badgeColor;
+        private readonly string _badge;
+        private readonly string _label;
+        private readonly bool _active;
+        private bool _hovered;
+        private bool _pressed;
+
+        public string PolicyId { get; private set; }
+        public string LabelText { get { return _label; } }
+
+        public PolicyTile(ThemePalette palette, string policyId, string label, Color badgeColor, string badge, bool active)
+        {
+            _p = palette;
+            PolicyId = policyId ?? "";
+            _label = label ?? "";
+            _badgeColor = badgeColor;
+            _badge = string.IsNullOrWhiteSpace(badge) ? "?" : badge.ToUpperInvariant();
+            _active = active;
+
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+            Cursor = Cursors.Hand;
+            Font = new Font("Segoe UI", 9f, active ? FontStyle.Bold : FontStyle.Regular);
+        }
+
+        protected override void OnMouseEnter(EventArgs e) { _hovered = true; Invalidate(); base.OnMouseEnter(e); }
+        protected override void OnMouseLeave(EventArgs e) { _hovered = false; _pressed = false; Invalidate(); base.OnMouseLeave(e); }
+        protected override void OnMouseDown(MouseEventArgs e) { if (e.Button == MouseButtons.Left) { _pressed = true; Invalidate(); } base.OnMouseDown(e); }
+        protected override void OnMouseUp(MouseEventArgs e) { _pressed = false; Invalidate(); base.OnMouseUp(e); }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+            g.Clear(Parent != null ? Parent.BackColor : _p.Back);
+
+            Color fill;
+            Color border;
+            if (_active)
+            {
+                fill = _pressed
+                    ? ThemeHelper.Blend(_p.Surface, _badgeColor, 0.34)
+                    : (_hovered ? ThemeHelper.Blend(_p.Surface, _badgeColor, 0.28) : ThemeHelper.Blend(_p.Surface, _badgeColor, 0.20));
+                border = _badgeColor;
+            }
+            else
+            {
+                fill = _pressed
+                    ? _p.HoverBack
+                    : (_hovered ? ThemeHelper.Blend(_p.Surface, _p.Accent, 0.16) : _p.Surface);
+                border = _hovered ? ThemeHelper.Blend(_p.Border, _p.Accent, 0.45) : _p.Border;
+            }
+
+            Rectangle rect = new Rectangle(0, 0, Width - 1, Height - 1);
+            using (GraphicsPath path = ThemeHelper.CreateRoundedRect(rect, 7))
+            using (Brush bg = new SolidBrush(fill))
+            using (Pen pen = new Pen(border, _active ? 1.5f : 1f))
+            {
+                g.FillPath(bg, path);
+                g.DrawPath(pen, path);
+            }
+
+            // Badge squircle
+            int bs = 26;
+            Rectangle br = new Rectangle(10, (Height - bs) / 2, bs, bs);
+            Color bottom = ThemeHelper.Blend(_badgeColor, Color.Black, 0.24);
+            using (GraphicsPath bp = ThemeHelper.CreateRoundedRect(br, 7))
+            using (LinearGradientBrush bbg = new LinearGradientBrush(br, _badgeColor, bottom, LinearGradientMode.ForwardDiagonal))
+            {
+                g.FillPath(bbg, bp);
+            }
+            float bfs = _badge.Length > 1 ? 10.5f : 12.5f;
+            using (Font bf = new Font("Segoe UI", bfs, FontStyle.Bold, GraphicsUnit.Pixel))
+            using (Brush btb = new SolidBrush(Color.White))
+            {
+                StringFormat sf = new StringFormat();
+                sf.Alignment = StringAlignment.Center;
+                sf.LineAlignment = StringAlignment.Center;
+                g.DrawString(_badge, bf, btb, new RectangleF(br.X, br.Y + 0.5f, br.Width, br.Height), sf);
+            }
+
+            int rightPad = _active ? 22 : 8;
+            Rectangle tr = new Rectangle(br.Right + 9, 2, Math.Max(10, Width - br.Right - 9 - rightPad), Height - 4);
+            TextRenderer.DrawText(
+                g,
+                _label,
+                Font,
+                tr,
+                _p.Text,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+
+            if (_active)
+            {
+                float cx = Width - 14f;
+                float cy = Height * 0.5f;
+                using (Pen cp = new Pen(_badgeColor, 2f))
+                {
+                    cp.StartCap = LineCap.Round;
+                    cp.EndCap = LineCap.Round;
+                    cp.LineJoin = LineJoin.Round;
+                    g.DrawLines(cp, new PointF[]
+                    {
+                        new PointF(cx - 4f, cy),
+                        new PointF(cx - 1f, cy + 3f),
+                        new PointF(cx + 4.5f, cy - 3.5f)
+                    });
+                }
+            }
+        }
+    }
+
+    public class FlyoutForm : Form
+    {
+        private readonly ThemePalette _p;
+        private readonly AppConfig _cfg;
+        private readonly List<PolicyInfo> _policies;
+        private readonly string _currentPolicy;
+        private readonly List<WanInfo> _wans;
+        private readonly bool _statusOk;
+        private readonly bool _authPaused;
+        private readonly bool _autoSwitched;
+        private readonly string _matchedProc;
+        private readonly DateTime _pauseUntilUtc;
+        private readonly Func<string, string, Task> _onSelectPolicy;
+        private readonly Action _onToggleAuto;
+        private readonly Action<int> _onPauseMinutes;
+        private readonly Action _onOpenRouter;
+        private readonly Action _onOpenLog;
+        private readonly Action _onRefresh;
+        private readonly Action _onOpenSettings;
+
+        public FlyoutForm(
+            AppConfig cfg,
+            List<PolicyInfo> policies,
+            string currentPolicy,
+            List<WanInfo> wans,
+            bool statusOk,
+            bool authPaused,
+            bool autoSwitched,
+            string matchedProc,
+            DateTime pauseUntilUtc,
+            Func<string, string, Task> onSelectPolicy,
+            Action onToggleAuto,
+            Action<int> onPauseMinutes,
+            Action onOpenRouter,
+            Action onOpenLog,
+            Action onRefresh,
+            Action onOpenSettings)
+        {
+            _cfg = cfg;
+            _policies = policies ?? new List<PolicyInfo>();
+            _currentPolicy = currentPolicy ?? "";
+            _wans = wans ?? new List<WanInfo>();
+            _statusOk = statusOk;
+            _authPaused = authPaused;
+            _autoSwitched = autoSwitched;
+            _matchedProc = matchedProc ?? "";
+            _pauseUntilUtc = pauseUntilUtc;
+            _onSelectPolicy = onSelectPolicy;
+            _onToggleAuto = onToggleAuto;
+            _onPauseMinutes = onPauseMinutes;
+            _onOpenRouter = onOpenRouter;
+            _onOpenLog = onOpenLog;
+            _onRefresh = onRefresh;
+            _onOpenSettings = onOpenSettings;
+
+            _p = ThemeHelper.GetPalette(true);
+
+            FormBorderStyle = FormBorderStyle.None;
+            ShowInTaskbar = false;
+            TopMost = true;
+            StartPosition = FormStartPosition.Manual;
+            AutoScaleMode = AutoScaleMode.None;
+            DoubleBuffered = true;
+            KeyPreview = true;
+            Font = new Font("Segoe UI", 9.25f);
+            BackColor = _p.Back;
+            ForeColor = _p.Text;
+
+            BuildUi();
+            PositionNearTray();
+
+            KeyDown += (s, e) => { if (e.KeyCode == Keys.Escape) Close(); };
+            Deactivate += (s, e) => { try { Close(); } catch { } };
+        }
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            ThemeHelper.ApplyWindowChrome(Handle, _p.IsDark);
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            base.OnPaint(e);
+            using (Pen pen = new Pen(_p.Border, 1f))
+            {
+                e.Graphics.DrawRectangle(pen, 0, 0, Width - 1, Height - 1);
+            }
+        }
+
+        private void BuildUi()
+        {
+            const int formW = 368;
+            const int pad = 16;
+            const int innerW = formW - pad * 2;
+            int y = 14;
+
+            // Header: app badge + device name + current status
+            string curLabel = ResolvePolicyLabel(_currentPolicy);
+            Color curColor = _statusOk ? PolicyStyleHelper.ResolveColor(_cfg, _currentPolicy) : Color.FromArgb(100, 116, 139);
+            string curBadge = _statusOk ? PolicyStyleHelper.ResolveBadge(_cfg, _currentPolicy, curLabel) : "?";
+            if (_autoSwitched && _statusOk)
+            {
+                curColor = Color.FromArgb(245, 158, 11);
+                curBadge = "P";
+            }
+
+            PictureBox pic = new PictureBox
+            {
+                Left = pad,
+                Top = y + 2,
+                Width = 34,
+                Height = 34,
+                SizeMode = PictureBoxSizeMode.CenterImage,
+                Image = PolicyStyleHelper.CreateBadgeBitmap(curColor, curBadge, 32),
+                BackColor = Color.Transparent
+            };
+            Controls.Add(pic);
+
+            string devName = string.IsNullOrWhiteSpace(_cfg.TargetName) ? _cfg.TargetMac : _cfg.TargetName;
+            if (string.IsNullOrWhiteSpace(devName)) devName = "Netcraze Profiles";
+
+            Label lblTitle = new Label
+            {
+                Text = devName,
+                Left = pad + 44,
+                Top = y,
+                Width = innerW - 44,
+                Height = 20,
+                Font = new Font("Segoe UI", 10.5f, FontStyle.Bold),
+                ForeColor = _p.Text
+            };
+            Controls.Add(lblTitle);
+
+            string statusText;
+            if (!_statusOk) statusText = _authPaused ? L.AuthPaused : L.Disconnected;
+            else if (_autoSwitched && !string.IsNullOrEmpty(_matchedProc)) statusText = curLabel + " (" + L.AutoLabel + ": " + _matchedProc + ")";
+            else statusText = curLabel;
+
+            Label lblSub = new Label
+            {
+                Text = statusText,
+                Left = pad + 44,
+                Top = y + 20,
+                Width = innerW - 44,
+                Height = 18,
+                Font = new Font("Segoe UI", 8.5f),
+                ForeColor = _p.MutedText
+            };
+            Controls.Add(lblSub);
+            y += 46;
+
+            // WAN / IP bar
+            WanInfo primaryWan = null;
+            foreach (WanInfo w in _wans)
+            {
+                if (w.IsDefaultGw && w.Connected) { primaryWan = w; break; }
+            }
+            if (primaryWan == null)
+            {
+                foreach (WanInfo w in _wans)
+                {
+                    if (w.Connected && !string.IsNullOrWhiteSpace(w.Ip)) { primaryWan = w; break; }
+                }
+            }
+
+            if (primaryWan != null)
+            {
+                Panel wanCard = new Panel
+                {
+                    Left = pad,
+                    Top = y,
+                    Width = innerW,
+                    Height = 32,
+                    BackColor = _p.Surface
+                };
+                wanCard.Paint += (s, e) =>
+                {
+                    e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+                    using (GraphicsPath wp = ThemeHelper.CreateRoundedRect(new Rectangle(0, 0, wanCard.Width - 1, wanCard.Height - 1), 6))
+                    using (Pen pen = new Pen(_p.Border, 1f))
+                    {
+                        e.Graphics.DrawPath(pen, wp);
+                    }
+                    using (Brush dot = new SolidBrush(Color.FromArgb(16, 185, 129)))
+                    {
+                        e.Graphics.FillEllipse(dot, 10, 12, 8, 8);
+                    }
+                };
+                string wanText = primaryWan.DisplayName + (string.IsNullOrWhiteSpace(primaryWan.Ip) ? "" : "  •  " + primaryWan.Ip);
+                Label lblWan = new Label
+                {
+                    Text = wanText,
+                    Left = 24,
+                    Top = 7,
+                    Width = innerW - 96,
+                    Height = 18,
+                    Font = new Font("Segoe UI", 8.5f),
+                    ForeColor = _p.Text,
+                    BackColor = Color.Transparent
+                };
+                wanCard.Controls.Add(lblWan);
+
+                if (!string.IsNullOrWhiteSpace(primaryWan.Ip))
+                {
+                    string ipToCopy = primaryWan.Ip;
+                    ModernButton btnCopy = new ModernButton(_p, false)
+                    {
+                        Text = L.T("Copy", "Копир."),
+                        Left = innerW - 64,
+                        Top = 4,
+                        Width = 58,
+                        Height = 24,
+                        Font = new Font("Segoe UI", 8f)
+                    };
+                    btnCopy.Click += (s, e) =>
+                    {
+                        try
+                        {
+                            Clipboard.SetText(ipToCopy);
+                            btnCopy.Text = L.T("OK!", "ОК!");
+                            EventLog.Add(LogLevel.Info, L.T("Copied IP: ", "Скопирован IP: ") + ipToCopy);
+                        }
+                        catch { }
+                    };
+                    wanCard.Controls.Add(btnCopy);
+                }
+                Controls.Add(wanCard);
+                y += 42;
+            }
+
+            // Policy tiles grid (2 columns)
+            List<PolicyInfo> tilesList = new List<PolicyInfo>();
+            tilesList.Add(new PolicyInfo { Id = "", Description = L.DefaultPolicy });
+            foreach (PolicyInfo p in _policies)
+            {
+                if (p != null && !string.IsNullOrEmpty(p.Id)) tilesList.Add(p);
+            }
+            if (tilesList.Count == 1 && !string.IsNullOrWhiteSpace(_cfg.TargetPolicy))
+            {
+                tilesList.Add(new PolicyInfo
+                {
+                    Id = _cfg.TargetPolicy,
+                    Description = string.IsNullOrWhiteSpace(_cfg.TargetPolicyLabel) ? _cfg.TargetPolicy : _cfg.TargetPolicyLabel
+                });
+            }
+
+            Label lblSec = new Label
+            {
+                Text = L.T("Policies (this PC)", "Политики (этот ПК)"),
+                Left = pad,
+                Top = y,
+                Width = innerW,
+                Height = 18,
+                Font = new Font("Segoe UI", 8.25f, FontStyle.Bold),
+                ForeColor = _p.MutedText
+            };
+            Controls.Add(lblSec);
+            y += 22;
+
+            const int colGap = 8;
+            const int tileH = 44;
+            int colW = (innerW - colGap) / 2;
+            for (int i = 0; i < tilesList.Count; i++)
+            {
+                PolicyInfo pol = tilesList[i];
+                int col = i % 2;
+                int row = i / 2;
+                bool active = string.Equals(_currentPolicy, pol.Id ?? "", StringComparison.OrdinalIgnoreCase);
+                string shortName = string.IsNullOrEmpty(pol.Id)
+                    ? "Default"
+                    : (string.IsNullOrWhiteSpace(pol.Description) ? pol.Id : pol.Description);
+                Color color = PolicyStyleHelper.ResolveColor(_cfg, pol.Id);
+                string badge = PolicyStyleHelper.ResolveBadge(_cfg, pol.Id, shortName);
+
+                PolicyTile tile = new PolicyTile(_p, pol.Id, shortName, color, badge, active)
+                {
+                    Left = pad + col * (colW + colGap),
+                    Top = y + row * (tileH + colGap),
+                    Width = colW,
+                    Height = tileH
+                };
+                tile.Click += async (s, e) =>
+                {
+                    Close();
+                    if (_onSelectPolicy != null) await _onSelectPolicy(tile.PolicyId, tile.LabelText);
+                };
+                Controls.Add(tile);
+            }
+            int rows = (tilesList.Count + 1) / 2;
+            y += rows * tileH + Math.Max(0, rows - 1) * colGap + 14;
+
+            // Separator
+            Controls.Add(new Panel { Left = pad, Top = y, Width = innerW, Height = 1, BackColor = _p.Separator });
+            y += 12;
+
+            // Auto-switch row with pause button
+            bool isPaused = _pauseUntilUtc > DateTime.UtcNow;
+            string autoBtnText = _cfg.AutoSwitchEnabled
+                ? (isPaused ? L.T("Auto: paused", "Авто: пауза") : L.T("Auto: ON", "Авто: ВКЛ"))
+                : L.T("Auto: OFF", "Авто: ВЫКЛ");
+
+            ModernButton btnAuto = new ModernButton(_p, _cfg.AutoSwitchEnabled && !isPaused)
+            {
+                Text = autoBtnText,
+                Left = pad,
+                Top = y,
+                Width = 112,
+                Height = 28,
+                Font = new Font("Segoe UI", 8.5f, FontStyle.Bold)
+            };
+            btnAuto.Click += (s, e) =>
+            {
+                Close();
+                if (_onToggleAuto != null) _onToggleAuto();
+            };
+            Controls.Add(btnAuto);
+
+            if (isPaused)
+            {
+                int minsLeft = Math.Max(1, (int)Math.Ceiling((_pauseUntilUtc - DateTime.UtcNow).TotalMinutes));
+                ModernButton btnResume = new ModernButton(_p, false)
+                {
+                    Text = L.T("Resume (" + minsLeft + "m)", "Возобн. (" + minsLeft + "м)"),
+                    Left = pad + 120,
+                    Top = y,
+                    Width = innerW - 120,
+                    Height = 28,
+                    Font = new Font("Segoe UI", 8.25f)
+                };
+                btnResume.Click += (s, e) => { Close(); if (_onPauseMinutes != null) _onPauseMinutes(0); };
+                Controls.Add(btnResume);
+            }
+            else
+            {
+                ModernButton btnP30 = new ModernButton(_p, false)
+                {
+                    Text = L.T("Pause 30m", "Пауза 30м"),
+                    Left = pad + 120,
+                    Top = y,
+                    Width = 104,
+                    Height = 28,
+                    Font = new Font("Segoe UI", 8.25f)
+                };
+                btnP30.Click += (s, e) => { Close(); if (_onPauseMinutes != null) _onPauseMinutes(30); };
+                Controls.Add(btnP30);
+
+                ModernButton btnP60 = new ModernButton(_p, false)
+                {
+                    Text = L.T("Pause 1h", "Пауза 1ч"),
+                    Left = pad + 232,
+                    Top = y,
+                    Width = innerW - 232,
+                    Height = 28,
+                    Font = new Font("Segoe UI", 8.25f)
+                };
+                btnP60.Click += (s, e) => { Close(); if (_onPauseMinutes != null) _onPauseMinutes(60); };
+                Controls.Add(btnP60);
+            }
+            y += 40;
+
+            // Footer quick actions bar
+            Panel footer = new Panel
+            {
+                Left = 1,
+                Top = y,
+                Width = formW - 2,
+                Height = 46,
+                BackColor = _p.Surface
+            };
+            footer.Controls.Add(new Panel { Left = 0, Top = 0, Width = formW - 2, Height = 1, BackColor = _p.Separator });
+
+            int bw = (innerW - 18) / 4;
+            ModernButton bRouter = MakeFooterBtn(L.T("Router", "Роутер"), pad - 1, 9, bw);
+            bRouter.Click += (s, e) => { Close(); if (_onOpenRouter != null) _onOpenRouter(); };
+            ModernButton bLog = MakeFooterBtn(L.T("Log", "Журнал"), pad - 1 + (bw + 6), 9, bw);
+            bLog.Click += (s, e) => { Close(); if (_onOpenLog != null) _onOpenLog(); };
+            ModernButton bRefresh = MakeFooterBtn(L.T("Refresh", "Обновить"), pad - 1 + (bw + 6) * 2, 9, bw);
+            bRefresh.Click += (s, e) => { Close(); if (_onRefresh != null) _onRefresh(); };
+            ModernButton bSettings = MakeFooterBtn(L.T("Settings", "Настройки"), pad - 1 + (bw + 6) * 3, 9, bw);
+            bSettings.Click += (s, e) => { Close(); if (_onOpenSettings != null) _onOpenSettings(); };
+
+            footer.Controls.Add(bRouter);
+            footer.Controls.Add(bLog);
+            footer.Controls.Add(bRefresh);
+            footer.Controls.Add(bSettings);
+            Controls.Add(footer);
+
+            ClientSize = new Size(formW, footer.Bottom + 1);
+        }
+
+        private ModernButton MakeFooterBtn(string text, int left, int top, int width)
+        {
+            return new ModernButton(_p, false)
+            {
+                Text = text,
+                Left = left,
+                Top = top,
+                Width = width,
+                Height = 28,
+                Font = new Font("Segoe UI", 8.25f)
+            };
+        }
+
+        private string ResolvePolicyLabel(string id)
+        {
+            if (string.IsNullOrEmpty(id)) return L.DefaultPolicy;
+            foreach (PolicyInfo p in _policies)
+            {
+                if (string.Equals(p.Id, id, StringComparison.OrdinalIgnoreCase))
+                    return string.IsNullOrWhiteSpace(p.Description) ? p.Id : p.Description;
+            }
+            if (string.Equals(id, _cfg.TargetPolicy, StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(_cfg.TargetPolicyLabel))
+                return _cfg.TargetPolicyLabel;
+            return id;
+        }
+
+        private void PositionNearTray()
+        {
+            Point cursor = Cursor.Position;
+            Screen scr = Screen.FromPoint(cursor);
+            Rectangle wa = scr.WorkingArea;
+            int x = Math.Min(wa.Right - Width - 10, Math.Max(wa.Left + 10, cursor.X - Width / 2));
+            int y = wa.Bottom - Height - 10;
+            if (cursor.Y < scr.Bounds.Top + 100) y = wa.Top + 10;
+            Location = new Point(x, y);
+        }
+    }
+
+    public class EventLogForm : Form
+    {
+        private readonly ThemePalette _p;
+        private readonly ListBox _list;
+
+        public EventLogForm()
+        {
+            _p = ThemeHelper.GetPalette(false);
+
+            Text = L.T("Netcraze Profiles — Event Log", "Netcraze Profiles — Журнал событий");
+            Icon = IconFactory.LoadAppIcon();
+            StartPosition = FormStartPosition.CenterScreen;
+            AutoScaleMode = AutoScaleMode.None;
+            MinimumSize = new Size(460, 320);
+            ClientSize = new Size(600, 400);
+            Font = new Font("Segoe UI", 9f);
+            BackColor = _p.Back;
+            ForeColor = _p.Text;
+
+            _list = new ListBox
+            {
+                Left = 16,
+                Top = 14,
+                Width = ClientSize.Width - 32,
+                Height = ClientSize.Height - 78,
+                Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right,
+                BorderStyle = BorderStyle.None,
+                BackColor = _p.Surface,
+                ForeColor = _p.Text,
+                DrawMode = DrawMode.OwnerDrawFixed,
+                ItemHeight = 24,
+                IntegralHeight = false
+            };
+            _list.DrawItem += OnDrawLogItem;
+            Controls.Add(_list);
+
+            Panel footer = new Panel
+            {
+                Dock = DockStyle.Bottom,
+                Height = 52,
+                BackColor = _p.Surface
+            };
+            footer.Controls.Add(new Panel { Dock = DockStyle.Top, Height = 1, BackColor = _p.Separator });
+
+            ModernButton btnCopy = new ModernButton(_p, false)
+            {
+                Text = L.T("Copy all", "Копировать"),
+                Left = 16,
+                Top = 11,
+                Width = 104,
+                Height = 30
+            };
+            btnCopy.Click += (s, e) => CopyAll();
+
+            ModernButton btnClear = new ModernButton(_p, false)
+            {
+                Text = L.T("Clear", "Очистить"),
+                Left = 128,
+                Top = 11,
+                Width = 96,
+                Height = 30
+            };
+            btnClear.Click += (s, e) => EventLog.Clear();
+
+            ModernButton btnClose = new ModernButton(_p, true)
+            {
+                Text = L.T("Close", "Закрыть"),
+                Left = ClientSize.Width - 112,
+                Top = 11,
+                Width = 96,
+                Height = 30,
+                Anchor = AnchorStyles.Top | AnchorStyles.Right,
+                DialogResult = DialogResult.OK
+            };
+
+            footer.Controls.Add(btnCopy);
+            footer.Controls.Add(btnClear);
+            footer.Controls.Add(btnClose);
+            Controls.Add(footer);
+            AcceptButton = btnClose;
+            CancelButton = btnClose;
+
+            RefreshItems();
+            EventLog.Changed += OnLogChanged;
+            FormClosed += (s, e) => EventLog.Changed -= OnLogChanged;
+        }
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            ThemeHelper.ApplyWindowChrome(Handle, _p.IsDark);
+        }
+
+        private void OnLogChanged()
+        {
+            if (IsDisposed || !IsHandleCreated) return;
+            try
+            {
+                BeginInvoke((Action)RefreshItems);
+            }
+            catch { }
+        }
+
+        private void RefreshItems()
+        {
+            _list.BeginUpdate();
+            _list.Items.Clear();
+            foreach (EventLogEntry entry in EventLog.Snapshot())
+                _list.Items.Add(entry);
+            _list.EndUpdate();
+        }
+
+        private void OnDrawLogItem(object sender, DrawItemEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            bool selected = (e.State & DrawItemState.Selected) != 0;
+            using (Brush bg = new SolidBrush(selected ? _p.HoverBack : _p.Surface))
+                g.FillRectangle(bg, e.Bounds);
+
+            if (e.Index < 0 || e.Index >= _list.Items.Count) return;
+            EventLogEntry entry = _list.Items[e.Index] as EventLogEntry;
+            if (entry == null) return;
+
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            using (Brush dot = new SolidBrush(EventLog.LevelColor(entry.Level)))
+                g.FillEllipse(dot, e.Bounds.X + 10, e.Bounds.Y + (e.Bounds.Height - 7) / 2, 7, 7);
+
+            string ts = entry.Timestamp.ToString("HH:mm:ss");
+            Rectangle tsRect = new Rectangle(e.Bounds.X + 24, e.Bounds.Y, 58, e.Bounds.Height);
+            TextRenderer.DrawText(g, ts, Font, tsRect, _p.MutedText, TextFormatFlags.Left | TextFormatFlags.VerticalCenter);
+
+            Rectangle msgRect = new Rectangle(e.Bounds.X + 84, e.Bounds.Y, Math.Max(10, e.Bounds.Width - 92), e.Bounds.Height);
+            TextRenderer.DrawText(g, entry.Message, Font, msgRect, _p.Text, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+        }
+
+        private void CopyAll()
+        {
+            StringBuilder sb = new StringBuilder();
+            foreach (EventLogEntry entry in EventLog.Snapshot())
+            {
+                sb.AppendLine(entry.Timestamp.ToString("yyyy-MM-dd HH:mm:ss") + " [" + entry.Level + "] " + entry.Message);
+            }
+            try { Clipboard.SetText(sb.ToString()); } catch { }
+        }
+    }
+
+    public class AutoRulesForm : Form
+    {
+        private readonly ThemePalette _p;
+        private readonly List<PolicyInfo> _policies;
+        private readonly List<AutoRule> _rules;
+        private readonly Panel _rowsPanel;
+        private readonly List<RuleRow> _rows = new List<RuleRow>();
+
+        private class RuleRow
+        {
+            public CheckBox Chk;
+            public TextBox TxtProcs;
+            public ModernSelect CmbPolicy;
+            public ModernButton BtnRemove;
+            public Control[] All;
+        }
+
+        public List<AutoRule> ResultRules { get; private set; }
+
+        public AutoRulesForm(List<AutoRule> currentRules, List<PolicyInfo> policies)
+        {
+            _p = ThemeHelper.GetPalette(false);
+            _policies = policies ?? new List<PolicyInfo>();
+            _rules = new List<AutoRule>();
+            if (currentRules != null)
+            {
+                foreach (AutoRule r in currentRules)
+                {
+                    if (r == null) continue;
+                    _rules.Add(new AutoRule { Processes = r.Processes ?? "", PolicyId = r.PolicyId ?? "", Enabled = r.Enabled });
+                }
+            }
+
+            Text = L.T("Auto-Switch Rules (Process → Policy)", "Правила автопереключения (процесс → политика)");
+            Icon = IconFactory.LoadAppIcon();
+            FormBorderStyle = FormBorderStyle.FixedDialog;
+            MaximizeBox = false;
+            MinimizeBox = false;
+            StartPosition = FormStartPosition.CenterParent;
+            AutoScaleMode = AutoScaleMode.None;
+            Font = new Font("Segoe UI", 9f);
+            BackColor = _p.Back;
+            ForeColor = _p.Text;
+            ClientSize = new Size(610, 390);
+
+            Label hint = new Label
+            {
+                Text = L.T(
+                    "First matching running process wins. These rules run in addition to the P2P → Default list.",
+                    "Срабатывает первое совпавшее правило. Правила дополняют основной список P2P → Default."),
+                Left = 18,
+                Top = 14,
+                Width = 574,
+                Height = 20,
+                ForeColor = _p.MutedText,
+                Font = new Font("Segoe UI", 8.5f)
+            };
+            Controls.Add(hint);
+
+            Controls.Add(new Label { Text = L.T("Processes (comma-separated)", "Процессы (через запятую)"), Left = 46, Top = 42, Width = 280, Height = 18, ForeColor = _p.MutedText, Font = new Font("Segoe UI", 8.25f) });
+            Controls.Add(new Label { Text = L.T("Target policy", "Политика"), Left = 344, Top = 42, Width = 190, Height = 18, ForeColor = _p.MutedText, Font = new Font("Segoe UI", 8.25f) });
+
+            _rowsPanel = new Panel
+            {
+                Left = 14,
+                Top = 62,
+                Width = 582,
+                Height = 262,
+                AutoScroll = true,
+                BackColor = _p.Back
+            };
+            Controls.Add(_rowsPanel);
+
+            Panel footer = new Panel
+            {
+                Dock = DockStyle.Bottom,
+                Height = 54,
+                BackColor = _p.Surface
+            };
+            footer.Controls.Add(new Panel { Dock = DockStyle.Top, Height = 1, BackColor = _p.Separator });
+
+            ModernButton btnAdd = new ModernButton(_p, false)
+            {
+                Text = L.T("+ Add rule", "+ Добавить"),
+                Left = 18,
+                Top = 11,
+                Width = 118,
+                Height = 31
+            };
+            btnAdd.Click += (s, e) => AddRow(new AutoRule { Processes = "", PolicyId = "", Enabled = true });
+
+            ModernButton btnCancel = new ModernButton(_p, false)
+            {
+                Text = L.Cancel,
+                Left = 496,
+                Top = 11,
+                Width = 96,
+                Height = 31,
+                DialogResult = DialogResult.Cancel
+            };
+            ModernButton btnSave = new ModernButton(_p, true)
+            {
+                Text = L.Save,
+                Left = 388,
+                Top = 11,
+                Width = 98,
+                Height = 31
+            };
+            btnSave.Click += OnSave;
+
+            footer.Controls.Add(btnAdd);
+            footer.Controls.Add(btnSave);
+            footer.Controls.Add(btnCancel);
+            Controls.Add(footer);
+            AcceptButton = btnSave;
+            CancelButton = btnCancel;
+
+            foreach (AutoRule r in _rules) AddRow(r);
+            if (_rows.Count == 0) AddRow(new AutoRule { Processes = "", PolicyId = "", Enabled = true });
+        }
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            ThemeHelper.ApplyWindowChrome(Handle, _p.IsDark);
+        }
+
+        private void AddRow(AutoRule rule)
+        {
+            RuleRow row = new RuleRow();
+            row.Chk = new CheckBox { Checked = rule.Enabled, Width = 20, Height = 20 };
+            row.TxtProcs = new TextBox { BorderStyle = BorderStyle.None, Text = rule.Processes ?? "" };
+            ModernFieldHost host = new ModernFieldHost(_p, row.TxtProcs, 0, 0, 290, 29, new Padding(8, 6, 8, 5));
+
+            row.CmbPolicy = new ModernSelect(_p, false) { Width = 196, Height = 29, MinDropDownWidth = 196 };
+            row.CmbPolicy.Items.Add(new PolicyInfo { Id = "", Description = L.DefaultPolicy });
+            int selIdx = 0;
+            foreach (PolicyInfo p in _policies)
+            {
+                if (p == null || string.IsNullOrEmpty(p.Id)) continue;
+                int idx = row.CmbPolicy.Items.Count;
+                row.CmbPolicy.Items.Add(p);
+                if (string.Equals(p.Id, rule.PolicyId, StringComparison.OrdinalIgnoreCase)) selIdx = idx;
+            }
+            row.CmbPolicy.SelectedIndex = selIdx;
+
+            row.BtnRemove = new ModernButton(_p, false) { Text = "×", Width = 30, Height = 29, Font = new Font("Segoe UI", 11f, FontStyle.Bold) };
+            row.BtnRemove.Click += (s, e) => RemoveRow(row);
+
+            row.All = new Control[] { row.Chk, host, row.CmbPolicy, row.BtnRemove };
+            _rows.Add(row);
+            foreach (Control c in row.All) _rowsPanel.Controls.Add(c);
+            RelayoutRows();
+        }
+
+        private void RemoveRow(RuleRow row)
+        {
+            _rows.Remove(row);
+            foreach (Control c in row.All)
+            {
+                _rowsPanel.Controls.Remove(c);
+                c.Dispose();
+            }
+            RelayoutRows();
+        }
+
+        private void RelayoutRows()
+        {
+            int y = 4 - _rowsPanel.VerticalScroll.Value;
+            foreach (RuleRow r in _rows)
+            {
+                r.Chk.Left = 6; r.Chk.Top = y + 5;
+                r.All[1].Left = 32; r.All[1].Top = y;
+                r.CmbPolicy.Left = 330; r.CmbPolicy.Top = y;
+                r.BtnRemove.Left = 534; r.BtnRemove.Top = y;
+                y += 37;
+            }
+        }
+
+        private void OnSave(object sender, EventArgs e)
+        {
+            List<AutoRule> res = new List<AutoRule>();
+            foreach (RuleRow r in _rows)
+            {
+                string procs = r.TxtProcs.Text.Trim();
+                if (string.IsNullOrEmpty(procs)) continue;
+                PolicyInfo pol = r.CmbPolicy.SelectedItem as PolicyInfo;
+                res.Add(new AutoRule
+                {
+                    Processes = procs,
+                    PolicyId = pol != null ? (pol.Id ?? "") : "",
+                    Enabled = r.Chk.Checked
+                });
+            }
+            ResultRules = res;
+            DialogResult = DialogResult.OK;
+            Close();
+        }
+    }
+
+    public class PolicyStylesForm : Form
+    {
+        private readonly ThemePalette _p;
+        private readonly AppConfig _cfg;
+        private readonly Panel _rowsPanel;
+        private readonly List<StyleRow> _rows = new List<StyleRow>();
+
+        private class StyleRow
+        {
+            public string PolicyId;
+            public string DisplayName;
+            public Color Color;
+            public PictureBox Preview;
+            public TextBox TxtBadge;
+            public Panel ColorBtn;
+        }
+
+        public List<PolicyStyle> ResultStyles { get; private set; }
+
+        public PolicyStylesForm(AppConfig cfg, List<PolicyInfo> policies)
+        {
+            _cfg = cfg;
+            _p = ThemeHelper.GetPalette(false);
+
+            Text = L.T("Policy Icons & Colors", "Иконки и цвета политик");
+            Icon = IconFactory.LoadAppIcon();
+            FormBorderStyle = FormBorderStyle.FixedDialog;
+            MaximizeBox = false;
+            MinimizeBox = false;
+            StartPosition = FormStartPosition.CenterParent;
+            AutoScaleMode = AutoScaleMode.None;
+            Font = new Font("Segoe UI", 9f);
+            BackColor = _p.Back;
+            ForeColor = _p.Text;
+            ClientSize = new Size(560, 390);
+
+            Label hint = new Label
+            {
+                Text = L.T("Customize tray badge letter (1–2 chars) and color for each policy.", "Настройте букву (1–2 символа) и цвет иконки в трее для каждой политики."),
+                Left = 18,
+                Top = 14,
+                Width = 524,
+                Height = 20,
+                ForeColor = _p.MutedText,
+                Font = new Font("Segoe UI", 8.5f)
+            };
+            Controls.Add(hint);
+
+            _rowsPanel = new Panel
+            {
+                Left = 14,
+                Top = 44,
+                Width = 532,
+                Height = 280,
+                AutoScroll = true,
+                BackColor = _p.Back
+            };
+            Controls.Add(_rowsPanel);
+
+            List<PolicyInfo> list = new List<PolicyInfo>();
+            list.Add(new PolicyInfo { Id = "", Description = L.DefaultPolicy });
+            if (policies != null)
+            {
+                foreach (PolicyInfo p in policies)
+                {
+                    if (p != null && !string.IsNullOrEmpty(p.Id)) list.Add(p);
+                }
+            }
+            if (list.Count == 1 && !string.IsNullOrWhiteSpace(cfg.TargetPolicy))
+            {
+                list.Add(new PolicyInfo { Id = cfg.TargetPolicy, Description = cfg.TargetPolicyLabel });
+            }
+
+            int y = 4;
+            foreach (PolicyInfo p in list)
+            {
+                AddStyleRow(p, y);
+                y += 42;
+            }
+
+            Panel footer = new Panel { Dock = DockStyle.Bottom, Height = 54, BackColor = _p.Surface };
+            footer.Controls.Add(new Panel { Dock = DockStyle.Top, Height = 1, BackColor = _p.Separator });
+
+            ModernButton btnCancel = new ModernButton(_p, false)
+            {
+                Text = L.Cancel,
+                Left = 446,
+                Top = 11,
+                Width = 96,
+                Height = 31,
+                DialogResult = DialogResult.Cancel
+            };
+            ModernButton btnSave = new ModernButton(_p, true)
+            {
+                Text = L.Save,
+                Left = 338,
+                Top = 11,
+                Width = 98,
+                Height = 31
+            };
+            btnSave.Click += OnSave;
+
+            footer.Controls.Add(btnSave);
+            footer.Controls.Add(btnCancel);
+            Controls.Add(footer);
+            AcceptButton = btnSave;
+            CancelButton = btnCancel;
+        }
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            ThemeHelper.ApplyWindowChrome(Handle, _p.IsDark);
+        }
+
+        private void AddStyleRow(PolicyInfo pol, int y)
+        {
+            StyleRow row = new StyleRow();
+            row.PolicyId = pol.Id ?? "";
+            row.DisplayName = pol.DisplayName;
+            row.Color = PolicyStyleHelper.ResolveColor(_cfg, row.PolicyId);
+            string badge = PolicyStyleHelper.ResolveBadge(_cfg, row.PolicyId, row.DisplayName);
+
+            row.Preview = new PictureBox
+            {
+                Left = 8,
+                Top = y + 2,
+                Width = 30,
+                Height = 30,
+                SizeMode = PictureBoxSizeMode.CenterImage,
+                Image = PolicyStyleHelper.CreateBadgeBitmap(row.Color, badge, 28)
+            };
+            _rowsPanel.Controls.Add(row.Preview);
+
+            Label lbl = new Label
+            {
+                Text = row.DisplayName,
+                Left = 46,
+                Top = y + 7,
+                Width = 178,
+                Height = 20,
+                ForeColor = _p.Text
+            };
+            _rowsPanel.Controls.Add(lbl);
+
+            row.TxtBadge = new TextBox
+            {
+                BorderStyle = BorderStyle.None,
+                Text = badge,
+                MaxLength = 2,
+                TextAlign = HorizontalAlignment.Center
+            };
+            row.TxtBadge.TextChanged += (s, e) => RefreshPreview(row);
+            ModernFieldHost badgeHost = new ModernFieldHost(_p, row.TxtBadge, 232, y + 2, 48, 29, new Padding(4, 6, 4, 5));
+            _rowsPanel.Controls.Add(badgeHost);
+
+            // Quick color swatches
+            int sx = 294;
+            for (int i = 0; i < PolicyStyleHelper.Swatches.Length; i++)
+            {
+                Color sw = PolicyStyleHelper.ParseColor(PolicyStyleHelper.Swatches[i], Color.Gray);
+                Panel sp = new Panel { Left = sx, Top = y + 7, Width = 20, Height = 20, BackColor = sw, Cursor = Cursors.Hand };
+                sp.Paint += (s, e) =>
+                {
+                    e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+                    using (Pen bp = new Pen(_p.Border, 1f))
+                        e.Graphics.DrawRectangle(bp, 0, 0, sp.Width - 1, sp.Height - 1);
+                };
+                sp.Click += (s, e) => { row.Color = sw; RefreshPreview(row); };
+                _rowsPanel.Controls.Add(sp);
+                sx += 24;
+            }
+
+            row.ColorBtn = new Panel { Left = sx + 4, Top = y + 5, Width = 26, Height = 24, BackColor = row.Color, Cursor = Cursors.Hand };
+            row.ColorBtn.Paint += (s, e) =>
+            {
+                using (Pen bp = new Pen(_p.Text, 1f))
+                    e.Graphics.DrawRectangle(bp, 0, 0, row.ColorBtn.Width - 1, row.ColorBtn.Height - 1);
+            };
+            row.ColorBtn.Click += (s, e) =>
+            {
+                using (ColorDialog cd = new ColorDialog { Color = row.Color, FullOpen = true })
+                {
+                    if (cd.ShowDialog(this) == DialogResult.OK)
+                    {
+                        row.Color = cd.Color;
+                        RefreshPreview(row);
+                    }
+                }
+            };
+            _rowsPanel.Controls.Add(row.ColorBtn);
+
+            _rows.Add(row);
+        }
+
+        private void RefreshPreview(StyleRow row)
+        {
+            string b = string.IsNullOrWhiteSpace(row.TxtBadge.Text) ? "?" : row.TxtBadge.Text.Trim().ToUpperInvariant();
+            Image old = row.Preview.Image;
+            row.Preview.Image = PolicyStyleHelper.CreateBadgeBitmap(row.Color, b, 28);
+            if (old != null) old.Dispose();
+            row.ColorBtn.BackColor = row.Color;
+        }
+
+        private void OnSave(object sender, EventArgs e)
+        {
+            List<PolicyStyle> res = new List<PolicyStyle>();
+            foreach (StyleRow r in _rows)
+            {
+                res.Add(new PolicyStyle
+                {
+                    PolicyId = r.PolicyId,
+                    Badge = r.TxtBadge.Text.Trim().ToUpperInvariant(),
+                    ColorHex = PolicyStyleHelper.ToHex(r.Color)
+                });
+            }
+            ResultStyles = res;
+            DialogResult = DialogResult.OK;
+            Close();
+        }
+    }
+}
