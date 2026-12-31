@@ -8,134 +8,6 @@ using System.Windows.Forms;
 
 namespace NetcrazeProfiles
 {
-    public class PolicyTile : Control
-    {
-        private readonly ThemePalette _p;
-        private readonly Color _badgeColor;
-        private readonly string _badge;
-        private readonly string _label;
-        private readonly bool _active;
-        private bool _hovered;
-        private bool _pressed;
-
-        public string PolicyId { get; private set; }
-        public string LabelText { get { return _label; } }
-
-        public PolicyTile(ThemePalette palette, string policyId, string label, Color badgeColor, string badge, bool active)
-        {
-            _p = palette;
-            PolicyId = policyId ?? "";
-            _label = label ?? "";
-            _badgeColor = badgeColor;
-            _badge = string.IsNullOrWhiteSpace(badge) ? "?" : badge.ToUpperInvariant();
-            _active = active;
-
-            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
-            Cursor = Cursors.Hand;
-            Font = ThemeHelper.MakeFont(9.0f, active ? FontStyle.Bold : FontStyle.Regular);
-        }
-
-        protected override void OnMouseEnter(EventArgs e) { _hovered = true; Invalidate(); base.OnMouseEnter(e); }
-        protected override void OnMouseLeave(EventArgs e) { _hovered = false; _pressed = false; Invalidate(); base.OnMouseLeave(e); }
-        protected override void OnMouseDown(MouseEventArgs e) { if (e.Button == MouseButtons.Left) { _pressed = true; Invalidate(); } base.OnMouseDown(e); }
-        protected override void OnMouseUp(MouseEventArgs e) { _pressed = false; Invalidate(); base.OnMouseUp(e); }
-
-        protected override void OnPaint(PaintEventArgs e)
-        {
-            Graphics g = e.Graphics;
-            g.SmoothingMode = SmoothingMode.AntiAlias;
-            g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
-            g.Clear(Parent != null ? Parent.BackColor : _p.Back);
-
-            Color fill;
-            Color border;
-            if (_active)
-            {
-                fill = _pressed
-                    ? ThemeHelper.Blend(_p.Surface, _badgeColor, 0.34)
-                    : (_hovered ? ThemeHelper.Blend(_p.Surface, _badgeColor, 0.28) : ThemeHelper.Blend(_p.Surface, _badgeColor, 0.22));
-                border = _badgeColor;
-            }
-            else
-            {
-                fill = _pressed
-                    ? _p.HoverBack
-                    : (_hovered ? ThemeHelper.Blend(_p.Surface, _p.Text, 0.08) : _p.Surface);
-                border = _hovered ? ThemeHelper.Blend(_p.Border, _p.Text, 0.18) : _p.Border;
-            }
-
-            Rectangle rect = new Rectangle(0, 0, Width - 1, Height - 1);
-            using (GraphicsPath path = ThemeHelper.CreateRoundedRect(rect, 9))
-            using (Brush bg = new SolidBrush(fill))
-            using (Pen pen = new Pen(border, _active ? 1.5f : 1f))
-            {
-                g.FillPath(bg, path);
-                g.DrawPath(pen, path);
-            }
-
-            if (_p.IsDark && !_active)
-            {
-                using (Pen sheen = new Pen(Color.FromArgb(20, 255, 255, 255), 1f))
-                    g.DrawLine(sheen, 10, 1, Width - 11, 1);
-            }
-
-            int bs = 28;
-            Rectangle br = new Rectangle(10, (Height - bs) / 2, bs, bs);
-            Color bottom = ThemeHelper.Blend(_badgeColor, Color.Black, 0.24);
-            using (GraphicsPath bp = ThemeHelper.CreateRoundedRect(br, 8))
-            using (LinearGradientBrush bbg = new LinearGradientBrush(br, _badgeColor, bottom, LinearGradientMode.ForwardDiagonal))
-            {
-                g.FillPath(bbg, bp);
-            }
-            float bfs = _badge.Length > 1 ? 10.5f : 12.5f;
-            using (Font bf = new Font(ThemeHelper.DisplayFontName, bfs, FontStyle.Bold, GraphicsUnit.Pixel))
-            using (Brush btb = new SolidBrush(Color.White))
-            {
-                StringFormat sf = new StringFormat();
-                sf.Alignment = StringAlignment.Center;
-                sf.LineAlignment = StringAlignment.Center;
-                g.DrawString(_badge, bf, btb, new RectangleF(br.X, br.Y + 0.5f, br.Width, br.Height), sf);
-            }
-
-            int rightPad = _active ? 26 : 10;
-            Rectangle tr = new Rectangle(br.Right + 10, 2, Math.Max(10, Width - br.Right - 10 - rightPad), Height - 4);
-            TextRenderer.DrawText(
-                g,
-                _label,
-                Font,
-                tr,
-                _p.Text,
-                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
-
-            if (_active)
-            {
-                Rectangle cr = new Rectangle(Width - 24, 0, 18, Height);
-                if (ThemeHelper.HasIconFont)
-                {
-                    using (Font cf = ThemeHelper.MakeIconFont(9.0f))
-                        TextRenderer.DrawText(g, FluentGlyphs.Check, cf, cr, _badgeColor, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
-                }
-                else
-                {
-                    float cx = Width - 14f;
-                    float cy = Height * 0.5f;
-                    using (Pen cp = new Pen(_badgeColor, 2f))
-                    {
-                        cp.StartCap = LineCap.Round;
-                        cp.EndCap = LineCap.Round;
-                        cp.LineJoin = LineJoin.Round;
-                        g.DrawLines(cp, new PointF[]
-                        {
-                            new PointF(cx - 4f, cy),
-                            new PointF(cx - 1f, cy + 3f),
-                            new PointF(cx + 4.5f, cy - 3.5f)
-                        });
-                    }
-                }
-            }
-        }
-    }
-
     public class FlyoutForm : Form
     {
         private class HitRegion
@@ -316,8 +188,7 @@ namespace NetcrazeProfiles
             _p = ThemeHelper.GetPalette(true);
             _s = FluentNative.GetDpiScale(IntPtr.Zero);
             _accentFill = FluentNative.GetWin11AccentFill(_p.IsDark);
-            double accLum = (0.299 * _accentFill.R + 0.587 * _accentFill.G + 0.114 * _accentFill.B) / 255.0;
-            _accentFg = accLum > 0.52 ? Color.FromArgb(16, 18, 18) : Color.White;
+            _accentFg = GlassRender.GetReadableForeground(_accentFill);
 
             BuildPolicyTileList();
             if (!string.IsNullOrEmpty(tempTargetLabel))
@@ -442,20 +313,9 @@ namespace NetcrazeProfiles
         private int S(float v) { return (int)Math.Round(v * _s); }
         private float SF(float v) { return v * _s; }
 
-        private Font MakeUiFont(float px96, FontStyle style)
-        {
-            return new Font(ThemeHelper.UiFontName, Math.Max(8f, px96 * _s), style, GraphicsUnit.Pixel);
-        }
-
-        private Font MakeDisplayFontPx(float px96, FontStyle style)
-        {
-            return new Font(ThemeHelper.DisplayFontName, Math.Max(8f, px96 * _s), style, GraphicsUnit.Pixel);
-        }
-
-        private Font MakeIconFontPx(float px96)
-        {
-            return new Font(string.IsNullOrEmpty(ThemeHelper.IconFontName) ? ThemeHelper.UiFontName : ThemeHelper.IconFontName, Math.Max(8f, px96 * _s), FontStyle.Regular, GraphicsUnit.Pixel);
-        }
+        private Font MakeUiFont(float px96, FontStyle style) { return GlassRender.MakeUiFont(px96, _s, style); }
+        private Font MakeDisplayFontPx(float px96, FontStyle style) { return GlassRender.MakeDisplayFontPx(px96, _s, style); }
+        private Font MakeIconFontPx(float px96) { return GlassRender.MakeIconFontPx(px96, _s); }
 
         protected override void OnHandleCreated(EventArgs e)
         {
@@ -580,14 +440,12 @@ namespace NetcrazeProfiles
                 int chipX = sparkCard.Left + S(10);
                 int chipGap = S(4);
                 int maxChipRight = sparkCard.Right - S(10);
-                using (Bitmap tmp = new Bitmap(1, 1))
-                using (Graphics mg = Graphics.FromImage(tmp))
                 using (Font cf = MakeUiFont(9.7f, FontStyle.Bold))
                 {
                     for (int i = 0; i < rawChips.Count; i++)
                     {
-                        SizeF sz = mg.MeasureString(rawChips[i].Label, cf);
-                        int cw = Math.Max(S(32), (int)Math.Ceiling(sz.Width) + S(11));
+                        float textW = GlassRender.MeasureWidth(rawChips[i].Label, cf);
+                        int cw = Math.Max(S(32), (int)Math.Ceiling(textW) + S(11));
                         if (chipX + cw > maxChipRight) break;
                         ChartChip chip = rawChips[i];
                         chip.Rect = new Rectangle(chipX, chipY, cw, chipH);
@@ -848,77 +706,21 @@ namespace NetcrazeProfiles
 
         protected override void OnPaint(PaintEventArgs e)
         {
-            int w = ClientSize.Width;
-            int h = ClientSize.Height;
-            if (w <= 0 || h <= 0) return;
-
-            IntPtr hdcScreen = e.Graphics.GetHdc();
-            IntPtr hdcMem = IntPtr.Zero;
-            IntPtr hDib = IntPtr.Zero;
-            IntPtr hOld = IntPtr.Zero;
-            try
+            GlassRender.RenderToDib(this, e.Graphics, delegate(Graphics g, int w, int h)
             {
-                FluentNative.BITMAPINFO bmi = new FluentNative.BITMAPINFO();
-                bmi.bmiHeader.biSize = System.Runtime.InteropServices.Marshal.SizeOf(typeof(FluentNative.BITMAPINFOHEADER));
-                bmi.bmiHeader.biWidth = w;
-                bmi.bmiHeader.biHeight = -h; // top-down
-                bmi.bmiHeader.biPlanes = 1;
-                bmi.bmiHeader.biBitCount = 32;
-                bmi.bmiHeader.biCompression = 0; // BI_RGB
-
-                IntPtr bits;
-                hDib = FluentNative.CreateDIBSection(hdcScreen, ref bmi, 0, out bits, IntPtr.Zero, 0);
-                if (hDib != IntPtr.Zero && bits != IntPtr.Zero)
-                {
-                    using (Bitmap bmp = new Bitmap(w, h, w * 4, System.Drawing.Imaging.PixelFormat.Format32bppPArgb, bits))
-                    using (Graphics g = Graphics.FromImage(bmp))
-                    {
-                        DrawSurface(g, w, h, _acrylicActive);
-                    }
-                    hdcMem = FluentNative.CreateCompatibleDC(hdcScreen);
-                    hOld = FluentNative.SelectObject(hdcMem, hDib);
-                    FluentNative.BitBlt(hdcScreen, 0, 0, w, h, hdcMem, 0, 0, FluentNative.SRCCOPY);
-                }
-            }
-            finally
-            {
-                if (hOld != IntPtr.Zero && hdcMem != IntPtr.Zero) FluentNative.SelectObject(hdcMem, hOld);
-                if (hDib != IntPtr.Zero) FluentNative.DeleteObject(hDib);
-                if (hdcMem != IntPtr.Zero) FluentNative.DeleteDC(hdcMem);
-                e.Graphics.ReleaseHdc(hdcScreen);
-            }
+                DrawSurface(g, w, h, _acrylicActive);
+            });
         }
 
         public Bitmap RenderPreviewBitmap(bool simulateGlassDarkTint)
         {
-            Bitmap bmp = new Bitmap(ClientSize.Width, ClientSize.Height, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
-            using (Graphics g = Graphics.FromImage(bmp))
-            {
-                if (simulateGlassDarkTint && _p.IsDark)
-                {
-                    using (LinearGradientBrush wall = new LinearGradientBrush(
-                        new Rectangle(0, 0, bmp.Width, bmp.Height),
-                        Color.FromArgb(255, 18, 48, 82),
-                        Color.FromArgb(255, 42, 22, 64),
-                        LinearGradientMode.ForwardDiagonal))
-                    {
-                        g.FillRectangle(wall, 0, 0, bmp.Width, bmp.Height);
-                    }
-                    using (Bitmap overlay = new Bitmap(ClientSize.Width, ClientSize.Height, System.Drawing.Imaging.PixelFormat.Format32bppArgb))
-                    {
-                        using (Graphics og = Graphics.FromImage(overlay))
-                        {
-                            DrawSurface(og, overlay.Width, overlay.Height, true);
-                        }
-                        g.DrawImageUnscaled(overlay, 0, 0);
-                    }
-                }
-                else
-                {
-                    DrawSurface(g, bmp.Width, bmp.Height, false);
-                }
-            }
-            return bmp;
+            return GlassRender.RenderPreview(
+                ClientSize,
+                _p.IsDark,
+                simulateGlassDarkTint,
+                Color.FromArgb(255, 18, 48, 82),
+                Color.FromArgb(255, 42, 22, 64),
+                DrawSurface);
         }
 
         private void DrawSurface(Graphics g, int w, int h, bool acrylic)
@@ -1344,17 +1146,9 @@ namespace NetcrazeProfiles
             }
         }
 
-        private void DrawElevatedGlassCard(Graphics g, Rectangle r, int radius, Color fill, Color topBorder, Color border)
+        private static void DrawElevatedGlassCard(Graphics g, Rectangle r, int radius, Color fill, Color topBorder, Color border)
         {
-            using (GraphicsPath p = ThemeHelper.CreateRoundedRect(r, radius))
-            using (Brush bg = new SolidBrush(fill))
-            using (Pen bp = new Pen(border, 1f))
-            {
-                g.FillPath(bg, p);
-                g.DrawPath(bp, p);
-            }
-            using (Pen tp = new Pen(topBorder, 1f))
-                g.DrawLine(tp, r.Left + radius, r.Top, r.Right - radius, r.Top);
+            GlassRender.DrawElevatedGlassCard(g, r, radius, fill, topBorder, border);
         }
 
         private void DrawPillButton(Graphics g, Rectangle r, string text, string hitId, Color fill, Color hover, Color press, Color border, Color textCol, bool bold)
@@ -1633,93 +1427,16 @@ namespace NetcrazeProfiles
 
         private static void DrawIndexedSparkSegment(Graphics g, Rectangle chart, List<float> xs, List<double> ys, double maxVal, Color color, int fillAlpha, float penWidth)
         {
-            if (ys.Count < 2) return;
-            PointF[] pts = new PointF[ys.Count];
-            for (int i = 0; i < ys.Count; i++)
-            {
-                double norm = ys[i] / maxVal;
-                if (norm < 0) norm = 0;
-                if (norm > 1) norm = 1;
-                pts[i] = new PointF(xs[i], chart.Bottom - (float)(norm * (chart.Height - 2)));
-            }
-            using (GraphicsPath area = new GraphicsPath())
-            {
-                area.AddLine(pts[0].X, chart.Bottom, pts[0].X, pts[0].Y);
-                area.AddLines(pts);
-                area.AddLine(pts[pts.Length - 1].X, pts[pts.Length - 1].Y, pts[pts.Length - 1].X, chart.Bottom);
-                area.CloseFigure();
-                using (LinearGradientBrush fb = new LinearGradientBrush(
-                    chart,
-                    Color.FromArgb(fillAlpha, color.R, color.G, color.B),
-                    Color.FromArgb(2, color.R, color.G, color.B),
-                    LinearGradientMode.Vertical))
-                {
-                    g.FillPath(fb, area);
-                }
-            }
-            using (Pen lp = new Pen(color, Math.Max(1.2f, penWidth)))
-            {
-                lp.LineJoin = LineJoin.Round;
-                lp.StartCap = LineCap.Round;
-                lp.EndCap = LineCap.Round;
-                g.DrawLines(lp, pts);
-            }
+            GlassRender.DrawIndexedSparkSegment(g, chart, xs, ys, maxVal, color, fillAlpha, penWidth);
         }
 
         private static void DrawSparkSeries(Graphics g, Rectangle chart, List<double> values, double maxVal, Color color, int fillAlpha, float penWidth)
         {
-            if (values == null || values.Count < 2) return;
-            PointF[] pts = new PointF[values.Count];
-            float dx = (float)chart.Width / (float)(values.Count - 1);
-            for (int i = 0; i < values.Count; i++)
-            {
-                double norm = values[i] / maxVal;
-                if (norm < 0) norm = 0;
-                if (norm > 1) norm = 1;
-                pts[i] = new PointF(chart.Left + i * dx, chart.Bottom - (float)(norm * (chart.Height - 2)));
-            }
-            using (GraphicsPath area = new GraphicsPath())
-            {
-                area.AddLine(pts[0].X, chart.Bottom, pts[0].X, pts[0].Y);
-                area.AddLines(pts);
-                area.AddLine(pts[pts.Length - 1].X, pts[pts.Length - 1].Y, pts[pts.Length - 1].X, chart.Bottom);
-                area.CloseFigure();
-                using (LinearGradientBrush fb = new LinearGradientBrush(
-                    chart,
-                    Color.FromArgb(fillAlpha, color.R, color.G, color.B),
-                    Color.FromArgb(2, color.R, color.G, color.B),
-                    LinearGradientMode.Vertical))
-                {
-                    g.FillPath(fb, area);
-                }
-            }
-            using (Pen lp = new Pen(color, Math.Max(1.2f, penWidth)))
-            {
-                lp.LineJoin = LineJoin.Round;
-                lp.StartCap = LineCap.Round;
-                lp.EndCap = LineCap.Round;
-                g.DrawLines(lp, pts);
-            }
+            GlassRender.DrawSparkSeries(g, chart, values, maxVal, color, fillAlpha, penWidth);
         }
 
-        private static StringFormat MakeCenterFormat()
-        {
-            StringFormat sf = new StringFormat();
-            sf.Alignment = StringAlignment.Center;
-            sf.LineAlignment = StringAlignment.Center;
-            sf.FormatFlags = StringFormatFlags.NoWrap;
-            return sf;
-        }
-
-        private static StringFormat MakeTrimFormat(StringAlignment align)
-        {
-            StringFormat sf = new StringFormat();
-            sf.Alignment = align;
-            sf.LineAlignment = StringAlignment.Center;
-            sf.Trimming = StringTrimming.EllipsisCharacter;
-            sf.FormatFlags = StringFormatFlags.NoWrap;
-            return sf;
-        }
+        private static StringFormat MakeCenterFormat() { return GlassRender.CenterFormat; }
+        private static StringFormat MakeTrimFormat(StringAlignment align) { return GlassRender.GetTrimFormat(align); }
 
         private void PositionNearTray()
         {

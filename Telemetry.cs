@@ -354,13 +354,21 @@ namespace NetcrazeProfiles
             return v;
         }
 
+        [ThreadStatic]
+        private static JavaScriptSerializer _threadJson;
+
         public static RouterSystemStats ParseJson(string raw)
         {
             RouterSystemStats st = new RouterSystemStats();
             if (string.IsNullOrWhiteSpace(raw)) return st;
             try
             {
-                JavaScriptSerializer js = new JavaScriptSerializer();
+                JavaScriptSerializer js = _threadJson;
+                if (js == null)
+                {
+                    js = new JavaScriptSerializer();
+                    _threadJson = js;
+                }
                 Dictionary<string, object> d = js.Deserialize<Dictionary<string, object>>(raw);
                 if (d == null || d.ContainsKey("status")) return st;
 

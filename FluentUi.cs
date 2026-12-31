@@ -982,45 +982,10 @@ namespace NetcrazeProfiles
 
         protected override void OnPaint(PaintEventArgs e)
         {
-            int w = ClientSize.Width;
-            int h = ClientSize.Height;
-            if (w <= 0 || h <= 0) return;
-
-            IntPtr hdcScreen = e.Graphics.GetHdc();
-            IntPtr hdcMem = IntPtr.Zero;
-            IntPtr hDib = IntPtr.Zero;
-            IntPtr hOld = IntPtr.Zero;
-            try
+            GlassRender.RenderToDib(this, e.Graphics, delegate(Graphics g, int w, int h)
             {
-                FluentNative.BITMAPINFO bmi = new FluentNative.BITMAPINFO();
-                bmi.bmiHeader.biSize = Marshal.SizeOf(typeof(FluentNative.BITMAPINFOHEADER));
-                bmi.bmiHeader.biWidth = w;
-                bmi.bmiHeader.biHeight = -h; // top-down
-                bmi.bmiHeader.biPlanes = 1;
-                bmi.bmiHeader.biBitCount = 32;
-                bmi.bmiHeader.biCompression = 0; // BI_RGB
-
-                IntPtr bits;
-                hDib = FluentNative.CreateDIBSection(hdcScreen, ref bmi, 0, out bits, IntPtr.Zero, 0);
-                if (hDib != IntPtr.Zero && bits != IntPtr.Zero)
-                {
-                    using (Bitmap bmp = new Bitmap(w, h, w * 4, System.Drawing.Imaging.PixelFormat.Format32bppPArgb, bits))
-                    using (Graphics g = Graphics.FromImage(bmp))
-                    {
-                        DrawMenuSurface(g, w, h, _acrylicActive);
-                    }
-                    hdcMem = FluentNative.CreateCompatibleDC(hdcScreen);
-                    hOld = FluentNative.SelectObject(hdcMem, hDib);
-                    FluentNative.BitBlt(hdcScreen, 0, 0, w, h, hdcMem, 0, 0, FluentNative.SRCCOPY);
-                }
-            }
-            finally
-            {
-                if (hOld != IntPtr.Zero && hdcMem != IntPtr.Zero) FluentNative.SelectObject(hdcMem, hOld);
-                if (hDib != IntPtr.Zero) FluentNative.DeleteObject(hDib);
-                if (hdcMem != IntPtr.Zero) FluentNative.DeleteDC(hdcMem);
-                e.Graphics.ReleaseHdc(hdcScreen);
-            }
+                DrawMenuSurface(g, w, h, _acrylicActive);
+            });
         }
 
         private void DrawMenuSurface(Graphics g, int w, int h, bool acrylic)
