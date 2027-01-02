@@ -15,7 +15,7 @@ namespace NetcrazeProfiles
         public const string History = "\uE81C";
         public const string Power = "\uE7E8";
         public const string Timer = "\uE916";
-        public const string Devices = "\uE77B";
+        public const string Devices = "\uE772";
         public const string Switch = "\uE8AB";
         public const string Layers = "\uE81E";
         public const string Language = "\uE775";

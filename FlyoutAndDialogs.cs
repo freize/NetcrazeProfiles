@@ -490,7 +490,7 @@ namespace NetcrazeProfiles
             {
                 int dbSz = S(26);
                 int dbX = _formW - _pad - pingPillW - (showPing ? S(6) : 0) - dbSz;
-                _devicesBtnRect = new Rectangle(dbX, _headerY + S(5), dbSz, dbSz);
+                _devicesBtnRect = new Rectangle(dbX, _headerY + S(6), dbSz, dbSz);
                 _hits.Add(new HitRegion
                 {
                     Id = "btn_devices",
@@ -1015,15 +1015,16 @@ namespace NetcrazeProfiles
                 Color dFill = _showDevicesView
                     ? _accentFill
                     : (dprs ? pillPress : (dhov ? pillHover : pillFill));
+                int dRad = _devicesBtnRect.Height / 2;
                 if (_showDevicesView)
                 {
-                    using (GraphicsPath dp = ThemeHelper.CreateRoundedRect(_devicesBtnRect, S(7)))
+                    using (GraphicsPath dp = ThemeHelper.CreateRoundedRect(_devicesBtnRect, dRad))
                     using (Brush db = new SolidBrush(dFill))
                         g.FillPath(db, dp);
                 }
                 else
                 {
-                    DrawElevatedGlassCard(g, _devicesBtnRect, S(7), dFill, cardBorderTop, cardBorder);
+                    DrawElevatedGlassCard(g, _devicesBtnRect, dRad, dFill, cardBorderTop, cardBorder);
                 }
                 Color dFg = _showDevicesView ? _accentFg : (dhov ? textPrimary : textMuted);
                 if (ThemeHelper.HasIconFont)
@@ -1044,8 +1045,8 @@ namespace NetcrazeProfiles
             {
                 Color pCol = PingMonitor.LatencyColor(_pingMs, textMuted);
                 string pTxt = PingMonitor.Format(_pingMs);
-                Rectangle pr = new Rectangle(_formW - _pad - pingPillW, _headerY + S(6), pingPillW, S(24));
-                DrawElevatedGlassCard(g, pr, S(12), pillFill, cardBorderTop, cardBorder);
+                Rectangle pr = new Rectangle(_formW - _pad - pingPillW, _headerY + S(6), pingPillW, S(26));
+                DrawElevatedGlassCard(g, pr, pr.Height / 2, pillFill, cardBorderTop, cardBorder);
                 int dot = S(6);
                 using (Brush db = new SolidBrush(pCol))
                     g.FillEllipse(db, pr.Left + S(9), pr.Top + (pr.Height - dot) / 2, dot, dot);
