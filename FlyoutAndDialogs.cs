@@ -1272,10 +1272,8 @@ namespace NetcrazeProfiles
                         : (hov ? ThemeHelper.Blend(_accentFill, Color.White, 0.12) : _accentFill);
                     using (GraphicsPath tp = ThemeHelper.CreateRoundedRect(tr, rad))
                     using (Brush bg = new SolidBrush(fill))
-                    using (Pen topEdge = new Pen(Color.FromArgb(dark ? 64 : 38, 255, 255, 255), 1f))
                     {
                         g.FillPath(bg, tp);
-                        g.DrawLine(topEdge, tr.Left + rad, tr.Top + 1, tr.Right - rad, tr.Top + 1);
                     }
 
                     if (compact3)

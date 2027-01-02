@@ -543,13 +543,6 @@ namespace NetcrazeProfiles
                 if (!_primary || !Enabled) g.DrawPath(pen, path);
             }
 
-            // Signature WinUI 3 subtle top-edge sheen in dark mode
-            if (_p.IsDark && !_primary && Enabled)
-            {
-                using (Pen sheen = new Pen(Color.FromArgb(24, 255, 255, 255), 1f))
-                    g.DrawLine(sheen, 7, 1, Width - 8, 1);
-            }
-
             if (Focused && ShowFocusCues && Enabled)
             {
                 Rectangle fr = new Rectangle(2, 2, Width - 5, Height - 5);

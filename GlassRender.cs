@@ -163,8 +163,6 @@ namespace NetcrazeProfiles
                 g.FillPath(bg, p);
                 g.DrawPath(bp, p);
             }
-            using (Pen tp = new Pen(topBorder, 1f))
-                g.DrawLine(tp, r.Left + radius, r.Top, r.Right - radius, r.Top);
         }
 
         public static void DrawAreaAndLine(Graphics g, Rectangle chart, PointF[] pts, Color color, int fillAlpha, float penWidth)
