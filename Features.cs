@@ -841,4 +841,170 @@ namespace NetcrazeProfiles
             return new Version(maj, min, pat);
         }
     }
+
+    public class GuestWifiState
+    {
+        public bool Available { get; set; }
+        public bool Enabled { get; set; }
+        public string InterfaceId { get; set; }
+        public string Name { get; set; }
+
+        public GuestWifiState()
+        {
+            InterfaceId = "";
+            Name = "";
+        }
+    }
+
+    public static class DiagnosticReport
+    {
+        public static string Build(
+            AppConfig cfg,
+            SystemStatsTracker sys,
+            PingTracker netPing,
+            PingTracker gwPing,
+            List<WanInfo> wans,
+            List<PolicyInfo> policies,
+            GuestWifiState guestWifi,
+            bool statusOk,
+            bool authPaused,
+            bool awayMode,
+            bool failoverActive)
+        {
+            StringBuilder sb = new StringBuilder();
+            sb.AppendLine("=== Netcraze Profiles Diagnostic Report ===");
+            sb.AppendLine("Generated: " + DateTime.UtcNow.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture) + " UTC");
+            sb.AppendLine("App version: v" + UpdateChecker.GetCurrentVersionText());
+            sb.AppendLine("OS: " + Environment.OSVersion.VersionString + (Environment.Is64BitOperatingSystem ? " (x64)" : " (x86)"));
+            sb.AppendLine("CLR: " + Environment.Version.ToString());
+            sb.AppendLine();
+
+            if (cfg != null)
+            {
+                sb.AppendLine("[Connection]");
+                sb.AppendLine("Router: " + SanitizeRouterUrl(cfg.RouterUrl));
+                sb.AppendLine("Auth mode: " + cfg.GetEffectiveAuthMode());
+                sb.AppendLine("Detected scheme: " + (string.IsNullOrEmpty(cfg.AuthScheme) ? "unknown" : cfg.AuthScheme));
+                sb.AppendLine("Detected firmware: " + (string.IsNullOrEmpty(cfg.DetectedFirmware) ? "unknown" : cfg.DetectedFirmware));
+                sb.AppendLine("Status OK: " + statusOk + " | Auth paused: " + authPaused + " | Away: " + awayMode + " | Failover: " + failoverActive);
+                sb.AppendLine("Home network only: " + cfg.HomeNetworkOnly + " | Poll: " + cfg.PollIntervalSec + "s");
+                sb.AppendLine("Auto-switch: " + cfg.AutoSwitchEnabled + " | High-ping alert: " + cfg.HighPingAlertMs + "ms | Mini widget: " + cfg.MiniWidgetEnabled);
+                sb.AppendLine("Scenes count: " + (cfg.Scenes != null ? cfg.Scenes.Count : 0));
+                sb.AppendLine();
+            }
+
+            if (netPing != null)
+            {
+                PingStats ps = netPing.GetStats(DateTime.UtcNow, TimeSpan.FromMinutes(5));
+                sb.AppendLine("[Ping - Internet (" + (cfg != null && !string.IsNullOrEmpty(cfg.PingHost) ? cfg.PingHost : "1.1.1.1") + ", 5m)]");
+                if (ps.TotalSamples > 0)
+                    sb.AppendLine("samples=" + ps.TotalSamples + " min=" + ps.MinMs + "ms avg=" + ps.AvgMs + "ms max=" + ps.MaxMs + "ms jitter=" + ps.JitterMs + "ms loss=" + ps.LossPct.ToString("0.0", CultureInfo.InvariantCulture) + "%");
+                else
+                    sb.AppendLine("no samples");
+            }
+            if (gwPing != null)
+            {
+                PingStats gs = gwPing.GetStats(DateTime.UtcNow, TimeSpan.FromMinutes(5));
+                sb.AppendLine("[Ping - Router Gateway (5m)]");
+                if (gs.TotalSamples > 0)
+                    sb.AppendLine("samples=" + gs.TotalSamples + " min=" + gs.MinMs + "ms avg=" + gs.AvgMs + "ms max=" + gs.MaxMs + "ms jitter=" + gs.JitterMs + "ms loss=" + gs.LossPct.ToString("0.0", CultureInfo.InvariantCulture) + "%");
+                else
+                    sb.AppendLine("no samples");
+            }
+            if (sys != null && sys.HasData)
+            {
+                sb.AppendLine();
+                sb.AppendLine("[Router System]");
+                sb.AppendLine("Model: " + (string.IsNullOrEmpty(sys.Model) ? "unknown" : sys.Model));
+                sb.AppendLine("CPU: " + sys.CpuPct.ToString("0.0", CultureInfo.InvariantCulture) + "% | RAM: " + sys.RamPct.ToString("0.0", CultureInfo.InvariantCulture) + "% | Uptime: " + TelemetryFormat.FormatUptime(sys.UptimeSec));
+            }
+            if (guestWifi != null && guestWifi.Available)
+            {
+                sb.AppendLine("Guest Wi-Fi: " + guestWifi.InterfaceId + " (" + (guestWifi.Enabled ? "ON" : "OFF") + ")");
+            }
+
+            if (wans != null && wans.Count > 0)
+            {
+                sb.AppendLine();
+                sb.AppendLine("[WAN Interfaces]");
+                for (int i = 0; i < wans.Count; i++)
+                {
+                    WanInfo w = wans[i];
+                    if (w == null) continue;
+                    sb.AppendLine("- " + w.Id + " (" + w.Type + "): connected=" + w.Connected + " link=" + w.Link + " gw=" + w.IsDefaultGw + " ip=" + MaskIp(w.Ip));
+                }
+            }
+
+            if (policies != null)
+            {
+                sb.AppendLine();
+                sb.AppendLine("[Policies: " + (policies.Count + 1) + "]");
+                sb.AppendLine("- (default)");
+                for (int i = 0; i < policies.Count; i++)
+                {
+                    if (policies[i] != null)
+                        sb.AppendLine("- " + policies[i].Id + " (" + policies[i].DisplayName + ")");
+                }
+            }
+
+            sb.AppendLine();
+            sb.AppendLine("[Recent Event Log (last 25, sanitized)]");
+            List<EventLogEntry> entries = EventLog.Snapshot();
+            int start = Math.Max(0, entries.Count - 25);
+            for (int i = start; i < entries.Count; i++)
+            {
+                EventLogEntry e = entries[i];
+                sb.AppendLine(e.Timestamp.ToString("HH:mm:ss", CultureInfo.InvariantCulture) + " [" + e.Level + "] " + SanitizeLogLine(e.Message));
+            }
+            sb.AppendLine("=== End of Report (no tokens/passwords included) ===");
+            return sb.ToString();
+        }
+
+        private static string SanitizeRouterUrl(string url)
+        {
+            if (string.IsNullOrWhiteSpace(url)) return "(not set)";
+            try
+            {
+                Uri u = new Uri(url.Trim());
+                string portPart = u.IsDefaultPort ? "" : (":" + u.Port);
+                return u.Scheme + "://" + u.Host + portPart;
+            }
+            catch
+            {
+                return "(invalid url)";
+            }
+        }
+
+        public static string MaskIp(string ip)
+        {
+            if (string.IsNullOrWhiteSpace(ip)) return "none";
+            string s = ip.Trim();
+            string[] parts = s.Split('.');
+            if (parts.Length == 4)
+            {
+                return parts[0] + "." + parts[1] + ".x.x";
+            }
+            if (s.Contains(":"))
+            {
+                int colon = s.IndexOf(':');
+                return s.Substring(0, Math.Min(s.Length, colon + 5)) + "::xxxx";
+            }
+            return "(masked)";
+        }
+
+        public static string SanitizeLogLine(string msg)
+        {
+            if (string.IsNullOrEmpty(msg)) return "";
+            string s = msg;
+            s = System.Text.RegularExpressions.Regex.Replace(
+                s,
+                @"(?i)(X-NDMA-TKN|token|password|passwd|secret|cookie|authorization)\s*[:=]\s*\S+",
+                "$1=[REDACTED]");
+            s = System.Text.RegularExpressions.Regex.Replace(
+                s,
+                @"\b[A-Za-z0-9+/_\-]{32,}\b",
+                "[REDACTED]");
+            return s;
+        }
+    }
 }

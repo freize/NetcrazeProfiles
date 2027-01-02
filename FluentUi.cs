@@ -204,7 +204,7 @@ namespace NetcrazeProfiles
                         (int)Math.Round(p.Right * s),
                         (int)Math.Round(p.Bottom * s));
                 }
-                if (c.HasChildren)
+                if (c.HasChildren && !(c is ModernNumberBox) && !(c is ModernSelect))
                 {
                     ScaleChildren(c, s);
                 }

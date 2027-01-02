@@ -1362,6 +1362,77 @@ namespace NetcrazeProfiles
             CheckRciStatus(resp);
         }
 
+        public async Task<GuestWifiState> GetGuestWifiStateAsync()
+        {
+            GuestWifiState st = new GuestWifiState();
+            string raw = await GetJsonAsync("/rci/show/interface");
+            Dictionary<string, object> dict = _json.Deserialize<Dictionary<string, object>>(raw);
+            if (dict == null) return st;
+
+            string bestId = "";
+            Dictionary<string, object> bestObj = null;
+            int bestScore = -1;
+
+            foreach (KeyValuePair<string, object> kv in dict)
+            {
+                string id = kv.Key;
+                if (string.IsNullOrWhiteSpace(id) || id.Equals("status", StringComparison.OrdinalIgnoreCase)) continue;
+                Dictionary<string, object> d = kv.Value as Dictionary<string, object>;
+                if (d == null) continue;
+
+                string desc = GetString(d, "description");
+                string type = GetString(d, "type");
+                bool isAp = type.IndexOf("AccessPoint", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            id.IndexOf("AccessPoint", StringComparison.OrdinalIgnoreCase) >= 0;
+                bool isGuestWord = id.IndexOf("Guest", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                   desc.IndexOf("guest", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                   desc.IndexOf("гост", StringComparison.OrdinalIgnoreCase) >= 0;
+
+                int score = -1;
+                if (string.Equals(id, "WifiMaster0/AccessPoint1", StringComparison.OrdinalIgnoreCase) && (isGuestWord || desc.Length > 0)) score = 100;
+                else if (isAp && isGuestWord) score = 95;
+                else if (string.Equals(id, "GuestWiFi", StringComparison.OrdinalIgnoreCase)) score = 90;
+                else if (string.Equals(id, "WifiMaster0/AccessPoint1", StringComparison.OrdinalIgnoreCase)) score = 70;
+                else if (isGuestWord && type.IndexOf("Bridge", StringComparison.OrdinalIgnoreCase) >= 0) score = 60;
+
+                if (score > bestScore)
+                {
+                    bestScore = score;
+                    bestId = id;
+                    bestObj = d;
+                }
+            }
+
+            if (bestObj != null && !string.IsNullOrEmpty(bestId))
+            {
+                st.Available = true;
+                st.InterfaceId = bestId;
+                string desc = GetString(bestObj, "description");
+                st.Name = string.IsNullOrWhiteSpace(desc) ? bestId : desc;
+                string state = GetString(bestObj, "state");
+                string link = GetString(bestObj, "link");
+                st.Enabled = string.Equals(state, "up", StringComparison.OrdinalIgnoreCase) ||
+                             string.Equals(link, "up", StringComparison.OrdinalIgnoreCase) ||
+                             GetBool(bestObj, "up");
+            }
+            return st;
+        }
+
+        public async Task SetGuestWifiAsync(string interfaceId, bool enabled, bool saveConfig)
+        {
+            if (string.IsNullOrWhiteSpace(interfaceId)) return;
+            Dictionary<string, object> upObj = new Dictionary<string, object>();
+            upObj["up"] = enabled;
+            Dictionary<string, object> body = new Dictionary<string, object>();
+            body[interfaceId.Trim()] = upObj;
+            string resp = await PostJsonAsync("/rci/interface", body);
+            CheckRciStatus(resp);
+            if (saveConfig)
+            {
+                await SaveConfigurationAsync();
+            }
+        }
+
         private void CheckRciStatus(string respText)
         {
             if (string.IsNullOrWhiteSpace(respText)) return;

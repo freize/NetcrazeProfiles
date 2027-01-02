@@ -7,7 +7,7 @@
 [English](README.md) • **[Русский](README.ru.md)**
 
 ![Platform](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4?style=flat-square&logo=windows)
-![Size](https://img.shields.io/badge/size-~339%20KB-10B981?style=flat-square)
+![Size](https://img.shields.io/badge/size-~418%20KB-10B981?style=flat-square)
 ![Dependencies](https://img.shields.io/badge/dependencies-zero-6366F1?style=flat-square)
 ![Runtime](https://img.shields.io/badge/.NET-Framework%204.x-512BD4?style=flat-square)
 ![Languages](https://img.shields.io/badge/UI-EN%20%7C%20RU-0EA5E9?style=flat-square)

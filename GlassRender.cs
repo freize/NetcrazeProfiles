@@ -222,5 +222,112 @@ namespace NetcrazeProfiles
             }
             DrawAreaAndLine(g, chart, pts, color, fillAlpha, penWidth);
         }
+
+        public static void DrawPolicyEventMarkers(Graphics g, Rectangle chart, DateTime nowUtc, TimeSpan window, List<PolicyEvent> events, float scale, bool showLabels)
+        {
+            if (events == null || events.Count == 0) return;
+            double totalSec = Math.Max(1.0, window.TotalSeconds);
+            DateTime startUtc = nowUtc - window;
+            float lastLabelRight = -999f;
+
+            using (Font lf = MakeUiFont(8.8f, scale, FontStyle.Bold))
+            {
+                for (int i = 0; i < events.Count; i++)
+                {
+                    PolicyEvent ev = events[i];
+                    if (ev == null) continue;
+                    double t = (ev.Utc - startUtc).TotalSeconds / totalSec;
+                    if (t < 0 || t > 1) continue;
+                    float x = chart.Left + (float)(t * chart.Width);
+                    Color c = ev.ColorArgb != 0 ? Color.FromArgb(255, Color.FromArgb(ev.ColorArgb)) : Color.FromArgb(96, 165, 250);
+
+                    using (Pen p = new Pen(Color.FromArgb(145, c.R, c.G, c.B), Math.Max(1f, 1.0f * scale)))
+                    {
+                        p.DashStyle = DashStyle.Dash;
+                        g.DrawLine(p, x, chart.Top + 1, x, chart.Bottom);
+                    }
+
+                    if (showLabels && !string.IsNullOrEmpty(ev.Label))
+                    {
+                        string lbl = ev.Label.Length > 10 ? ev.Label.Substring(0, 9) + "…" : ev.Label;
+                        SizeF sz = g.MeasureString(lbl, lf);
+                        float pw = sz.Width + 8f * scale;
+                        float ph = Math.Max(13f * scale, sz.Height + 1f);
+                        float px = x + 3f * scale;
+                        if (px + pw > chart.Right) px = x - pw - 3f * scale;
+                        if (px > lastLabelRight + 2f)
+                        {
+                            RectangleF pr = new RectangleF(px, chart.Top + 2f * scale, pw, ph);
+                            Rectangle ri = Rectangle.Round(pr);
+                            using (GraphicsPath gp = ThemeHelper.CreateRoundedRect(ri, (int)Math.Max(3, Math.Round(4 * scale))))
+                            using (Brush bg = new SolidBrush(Color.FromArgb(190, 20, 22, 28)))
+                            using (Pen bp = new Pen(Color.FromArgb(140, c.R, c.G, c.B), 1f))
+                            {
+                                g.FillPath(bg, gp);
+                                g.DrawPath(bp, gp);
+                            }
+                            using (Brush tb = new SolidBrush(Color.FromArgb(245, 255, 255, 255)))
+                                g.DrawString(lbl, lf, tb, pr, CenterFormat);
+                            lastLabelRight = pr.Right;
+                        }
+                    }
+                }
+            }
+        }
+
+        public static void DrawChartTooltip(Graphics g, Rectangle chart, float x, float y, string line1, string line2, bool dark, float scale)
+        {
+            if (x < chart.Left || x > chart.Right) return;
+            Color crossCol = dark ? Color.FromArgb(130, 255, 255, 255) : Color.FromArgb(110, 24, 24, 24);
+            using (Pen cp = new Pen(crossCol, 1f))
+            {
+                cp.DashStyle = DashStyle.Dot;
+                g.DrawLine(cp, x, chart.Top, x, chart.Bottom);
+            }
+            if (y >= chart.Top && y <= chart.Bottom)
+            {
+                float d = Math.Max(5f, 6f * scale);
+                using (Brush dotBg = new SolidBrush(dark ? Color.White : Color.FromArgb(24, 24, 24)))
+                    g.FillEllipse(dotBg, x - d * 0.5f, y - d * 0.5f, d, d);
+            }
+
+            if (string.IsNullOrEmpty(line1) && string.IsNullOrEmpty(line2)) return;
+            using (Font f1 = MakeUiFont(9.5f, scale, FontStyle.Bold))
+            using (Font f2 = MakeUiFont(9.0f, scale, FontStyle.Regular))
+            {
+                SizeF s1 = string.IsNullOrEmpty(line1) ? SizeF.Empty : g.MeasureString(line1, f1);
+                SizeF s2 = string.IsNullOrEmpty(line2) ? SizeF.Empty : g.MeasureString(line2, f2);
+                float padX = 8f * scale;
+                float padY = 4f * scale;
+                float w = Math.Max(s1.Width, s2.Width) + padX * 2f;
+                float h = (string.IsNullOrEmpty(line2) ? s1.Height : (s1.Height + s2.Height)) + padY * 2f;
+                float tx = x + 10f * scale;
+                if (tx + w > chart.Right) tx = x - w - 10f * scale;
+                if (tx < chart.Left + 2f) tx = chart.Left + 2f;
+                float ty = chart.Top + 4f * scale;
+
+                Rectangle box = Rectangle.Round(new RectangleF(tx, ty, w, h));
+                Color bgCol = dark ? Color.FromArgb(232, 24, 26, 32) : Color.FromArgb(240, 250, 250, 252);
+                Color bdCol = dark ? Color.FromArgb(95, 255, 255, 255) : Color.FromArgb(65, 0, 0, 0);
+                Color fg1 = dark ? Color.FromArgb(250, 250, 250) : Color.FromArgb(20, 20, 20);
+                Color fg2 = dark ? Color.FromArgb(190, 196, 208) : Color.FromArgb(80, 86, 98);
+
+                using (GraphicsPath gp = ThemeHelper.CreateRoundedRect(box, (int)Math.Max(4, Math.Round(6 * scale))))
+                using (Brush bg = new SolidBrush(bgCol))
+                using (Pen bp = new Pen(bdCol, 1f))
+                {
+                    g.FillPath(bg, gp);
+                    g.DrawPath(bp, gp);
+                }
+                using (Brush b1 = new SolidBrush(fg1))
+                using (Brush b2 = new SolidBrush(fg2))
+                {
+                    if (!string.IsNullOrEmpty(line1))
+                        g.DrawString(line1, f1, b1, tx + padX, ty + padY);
+                    if (!string.IsNullOrEmpty(line2))
+                        g.DrawString(line2, f2, b2, tx + padX, ty + padY + s1.Height - 1f);
+                }
+            }
+        }
     }
 }

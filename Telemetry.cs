@@ -120,6 +120,7 @@ namespace NetcrazeProfiles
         public int MinMs;
         public int AvgMs;
         public int MaxMs;
+        public int JitterMs;
         public double LossPct;
         public int TotalSamples;
         public int LostSamples;
@@ -198,6 +199,9 @@ namespace NetcrazeProfiles
             long sum = 0;
             int ok = 0;
             int lost = 0;
+            int prevOk = -1;
+            long jitterSum = 0;
+            int jitterCount = 0;
 
             for (int i = 0; i < pts.Count; i++)
             {
@@ -212,11 +216,19 @@ namespace NetcrazeProfiles
                     sum += v;
                     if (v < min) min = v;
                     if (v > max) max = v;
+                    if (prevOk >= 0)
+                    {
+                        jitterSum += Math.Abs(v - prevOk);
+                        jitterCount++;
+                    }
+                    prevOk = v;
                 }
             }
 
             st.LostSamples = lost;
             st.LossPct = pts.Count > 0 ? (lost * 100.0 / pts.Count) : 0.0;
+            if (jitterCount > 0)
+                st.JitterMs = (int)Math.Round((double)jitterSum / jitterCount);
             if (ok > 0)
             {
                 st.MinMs = min;
@@ -229,6 +241,86 @@ namespace NetcrazeProfiles
                 st.HasData = true;
             }
             return st;
+        }
+    }
+
+    public class PolicyEvent
+    {
+        public DateTime Utc;
+        public string Label;
+        public int ColorArgb;
+
+        public PolicyEvent(DateTime utc, string label, int colorArgb)
+        {
+            Utc = utc;
+            Label = label ?? "";
+            ColorArgb = colorArgb;
+        }
+    }
+
+    public class PolicyEventTracker
+    {
+        public const int MaxAgeSeconds = 900;
+        private readonly List<PolicyEvent> _events = new List<PolicyEvent>();
+
+        public void Clear()
+        {
+            _events.Clear();
+        }
+
+        public void Add(DateTime utc, string label, int colorArgb)
+        {
+            if (string.IsNullOrWhiteSpace(label)) return;
+            _events.Add(new PolicyEvent(utc, label.Trim(), colorArgb));
+            Prune(utc);
+        }
+
+        private void Prune(DateTime nowUtc)
+        {
+            DateTime cutoff = nowUtc.AddSeconds(-MaxAgeSeconds);
+            int remove = 0;
+            while (remove < _events.Count && _events[remove].Utc < cutoff)
+                remove++;
+            if (remove > 0) _events.RemoveRange(0, remove);
+            if (_events.Count > 100) _events.RemoveRange(0, _events.Count - 100);
+        }
+
+        public List<PolicyEvent> GetWindow(DateTime nowUtc, TimeSpan window)
+        {
+            DateTime cutoff = nowUtc - window;
+            List<PolicyEvent> outList = new List<PolicyEvent>();
+            for (int i = 0; i < _events.Count; i++)
+            {
+                if (_events[i].Utc >= cutoff)
+                    outList.Add(_events[i]);
+            }
+            return outList;
+        }
+    }
+
+    public class SceneDeviceTarget
+    {
+        public string Mac { get; set; }
+        public string Name { get; set; }
+        public string Policy { get; set; }
+
+        public SceneDeviceTarget()
+        {
+            Mac = "";
+            Name = "";
+            Policy = "";
+        }
+    }
+
+    public class SceneRule
+    {
+        public string Name { get; set; }
+        public List<SceneDeviceTarget> Targets { get; set; }
+
+        public SceneRule()
+        {
+            Name = "";
+            Targets = new List<SceneDeviceTarget>();
         }
     }
 

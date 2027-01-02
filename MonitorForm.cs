@@ -28,11 +28,15 @@ namespace NetcrazeProfiles
         }
 
         private readonly AppConfig _cfg;
-        private readonly ThemePalette _p;
+        private ThemePalette _p;
         private readonly Action _onRefresh;
+        private readonly Action<int> _onRangeChanged;
+        private readonly Action<bool> _onPinChanged;
         private SpeedTracker _speedTracker;
         private PingTracker _pingTracker;
+        private PingTracker _routerPingTracker;
         private SystemStatsTracker _sysTracker;
+        private PolicyEventTracker _policyEvents;
         private List<WanInfo> _wans;
         private bool _statusOk;
         private bool _awayMode;
@@ -44,6 +48,7 @@ namespace NetcrazeProfiles
         private Rectangle _sysCardRect;
         private Rectangle _btnCloseRect;
         private Rectangle _btnRefreshRect;
+        private Rectangle _btnPinRect;
         private readonly Rectangle[] _rangeRects = new Rectangle[3];
         private readonly int[] _rangeSeconds = new int[] { 60, 300, 900 };
         private int _selectedRangeIdx = 1; // default: 5m
@@ -55,6 +60,7 @@ namespace NetcrazeProfiles
         private Color _accentFg;
         private string _hoverId = "";
         private string _pressId = "";
+        private Point _mousePt = new Point(-999, -999);
 
         private const int BaseW = 720;
         private const int BasePad = 16;
@@ -70,16 +76,31 @@ namespace NetcrazeProfiles
             List<WanInfo> wans,
             bool statusOk,
             bool awayMode,
-            Action onRefresh)
+            Action onRefresh,
+            PingTracker routerPingTracker = null,
+            PolicyEventTracker policyEvents = null,
+            Action<int> onRangeChanged = null,
+            Action<bool> onPinChanged = null)
         {
             _cfg = cfg ?? new AppConfig();
             _speedTracker = speedTracker;
             _pingTracker = pingTracker;
+            _routerPingTracker = routerPingTracker;
             _sysTracker = sysTracker;
+            _policyEvents = policyEvents;
             _wans = wans != null ? new List<WanInfo>(wans) : new List<WanInfo>();
             _statusOk = statusOk;
             _awayMode = awayMode;
             _onRefresh = onRefresh;
+            _onRangeChanged = onRangeChanged;
+            _onPinChanged = onPinChanged;
+            TopMost = _cfg.MonitorPinned;
+
+            for (int i = 0; i < _rangeSeconds.Length; i++)
+            {
+                if (_rangeSeconds[i] == _cfg.MonitorWindowSec)
+                    _selectedRangeIdx = i;
+            }
 
             _p = ThemeHelper.GetPalette(true);
             _s = FluentNative.GetDpiScale(IntPtr.Zero);
@@ -136,18 +157,35 @@ namespace NetcrazeProfiles
             }
         }
 
+        public void RefreshTheme()
+        {
+            if (IsDisposed) return;
+            _p = ThemeHelper.GetPalette(true);
+            _accentFill = FluentNative.GetWin11AccentFill(_p.IsDark);
+            _accentFg = GlassRender.GetReadableForeground(_accentFill);
+            BackColor = _p.Back;
+            ForeColor = _p.Text;
+            if (IsHandleCreated)
+                _acrylicActive = FluentNative.TryEnableAcrylic(Handle, _p.IsDark);
+            Invalidate();
+        }
+
         public void UpdateTelemetry(
             SpeedTracker speedTracker,
             PingTracker pingTracker,
             SystemStatsTracker sysTracker,
             List<WanInfo> wans,
             bool statusOk,
-            bool awayMode)
+            bool awayMode,
+            PingTracker routerPingTracker = null,
+            PolicyEventTracker policyEvents = null)
         {
             if (IsDisposed) return;
             _speedTracker = speedTracker;
             _pingTracker = pingTracker;
+            if (routerPingTracker != null) _routerPingTracker = routerPingTracker;
             _sysTracker = sysTracker;
+            if (policyEvents != null) _policyEvents = policyEvents;
             int prevWanCount = _wans != null ? _wans.Count : 0;
             _wans = wans != null ? new List<WanInfo>(wans) : new List<WanInfo>();
             _statusOk = statusOk;
@@ -267,13 +305,27 @@ namespace NetcrazeProfiles
                 OnClick = () => { if (_onRefresh != null) _onRefresh(); }
             });
 
+            _btnPinRect = new Rectangle(_btnRefreshRect.Left - S(4) - refW, (headerH - closeH) / 2, refW, closeH);
+            _hits.Add(new HitRegion
+            {
+                Id = "pin",
+                Rect = _btnPinRect,
+                OnClick = () =>
+                {
+                    TopMost = !TopMost;
+                    _cfg.MonitorPinned = TopMost;
+                    if (_onPinChanged != null) _onPinChanged(TopMost);
+                    Invalidate();
+                }
+            });
+
             // Range segmented pills (1m / 5m / 15m)
             int pillW = S(44);
             int pillH = S(26);
             int pillGap = S(4);
             int segPad = S(3);
             int segTotalW = pillW * 3 + pillGap * 2 + segPad * 2;
-            int segX = _btnRefreshRect.Left - S(12) - segTotalW;
+            int segX = _btnPinRect.Left - S(12) - segTotalW;
             int segY = (headerH - (pillH + segPad * 2)) / 2;
             for (int i = 0; i < 3; i++)
             {
@@ -284,7 +336,13 @@ namespace NetcrazeProfiles
                 {
                     Id = "range_" + i,
                     Rect = rr,
-                    OnClick = () => { _selectedRangeIdx = idx; Invalidate(); }
+                    OnClick = () =>
+                    {
+                        _selectedRangeIdx = idx;
+                        _cfg.MonitorWindowSec = _rangeSeconds[idx];
+                        if (_onRangeChanged != null) _onRangeChanged(_rangeSeconds[idx]);
+                        Invalidate();
+                    }
                 });
             }
 
@@ -328,12 +386,26 @@ namespace NetcrazeProfiles
         protected override void OnMouseMove(MouseEventArgs e)
         {
             base.OnMouseMove(e);
+            Point prevPt = _mousePt;
+            _mousePt = e.Location;
             HitRegion h = HitTest(e.Location);
             string id = h != null ? h.Id : "";
+            bool inCard = _pingCardRect.Contains(e.Location) || _sysCardRect.Contains(e.Location);
+            if (!inCard)
+            {
+                for (int i = 0; i < _wanCards.Count; i++)
+                {
+                    if (_wanCards[i].Bounds.Contains(e.Location)) { inCard = true; break; }
+                }
+            }
             if (id != _hoverId)
             {
                 _hoverId = id;
                 Cursor = string.IsNullOrEmpty(id) ? Cursors.Default : Cursors.Hand;
+                Invalidate();
+            }
+            else if (inCard && prevPt != _mousePt)
+            {
                 Invalidate();
             }
         }
@@ -341,13 +413,14 @@ namespace NetcrazeProfiles
         protected override void OnMouseLeave(EventArgs e)
         {
             base.OnMouseLeave(e);
+            _mousePt = new Point(-999, -999);
             if (!string.IsNullOrEmpty(_hoverId) || !string.IsNullOrEmpty(_pressId))
             {
                 _hoverId = "";
                 _pressId = "";
                 Cursor = Cursors.Default;
-                Invalidate();
             }
+            Invalidate();
         }
 
         protected override void OnMouseDown(MouseEventArgs e)
@@ -494,6 +567,22 @@ namespace NetcrazeProfiles
                     g.DrawString(rLabels[i], rf, tb, rr, MakeCenterFormat());
             }
 
+            // Pin button (Always on top)
+            if (TopMost || _hoverId == "pin" || _pressId == "pin")
+            {
+                Color pBg = TopMost ? Color.FromArgb(46, _accentFill.R, _accentFill.G, _accentFill.B) : (_pressId == "pin" ? pressBg : hovBg);
+                using (GraphicsPath hp = ThemeHelper.CreateRoundedRect(_btnPinRect, S(6)))
+                using (Brush hb = new SolidBrush(pBg))
+                    g.FillPath(hb, hp);
+            }
+            if (ThemeHelper.HasIconFont)
+            {
+                Color pFg = TopMost ? _accentFill : (_hoverId == "pin" ? textPrimary : textMuted);
+                using (Font icf = MakeIconFontPx(12.0f))
+                using (Brush ib = new SolidBrush(pFg))
+                    g.DrawString(TopMost ? FluentGlyphs.Unpin : FluentGlyphs.Pin, icf, ib, _btnPinRect, MakeCenterFormat());
+            }
+
             // Refresh button
             if (_hoverId == "refresh" || _pressId == "refresh")
             {
@@ -616,11 +705,35 @@ namespace NetcrazeProfiles
             {
                 DrawTimedArea(g, chart, nowUtc, window, pts, true, maxVal, txCol, 28, SF(1.6f));
                 DrawTimedArea(g, chart, nowUtc, window, pts, false, maxVal, rxCol, 48, SF(1.8f));
+                if (_policyEvents != null)
+                    GlassRender.DrawPolicyEventMarkers(g, chart, nowUtc, window, _policyEvents.GetWindow(nowUtc, window), _s, true);
 
                 string scaleTxt = SpeedTracker.FormatSpeed(maxVal / 1.15);
                 using (Font lf = MakeUiFont(9.5f, FontStyle.Regular))
                 using (Brush lb = new SolidBrush(Color.FromArgb(165, textMuted.R, textMuted.G, textMuted.B)))
                     g.DrawString(scaleTxt, lf, lb, new RectangleF(chart.Left + S(2), chart.Top - S(1), S(90), S(13)), MakeTrimFormat(StringAlignment.Near));
+
+                if (chart.Contains(_mousePt))
+                {
+                    DateTime startUtc = nowUtc - window;
+                    double frac = (_mousePt.X - chart.Left) / (double)Math.Max(1, chart.Width);
+                    DateTime targetUtc = startUtc.AddSeconds(frac * window.TotalSeconds);
+                    RatePoint nearest = pts[0];
+                    double bestDiff = Math.Abs((pts[0].Utc - targetUtc).TotalSeconds);
+                    for (int i = 1; i < pts.Count; i++)
+                    {
+                        double d = Math.Abs((pts[i].Utc - targetUtc).TotalSeconds);
+                        if (d < bestDiff) { bestDiff = d; nearest = pts[i]; }
+                    }
+                    double t = (nearest.Utc - startUtc).TotalSeconds / Math.Max(1.0, window.TotalSeconds);
+                    float hx = chart.Left + (float)(Math.Max(0, Math.Min(1, t)) * chart.Width);
+                    float hy = chart.Bottom - (float)(Math.Max(0, Math.Min(1, nearest.Rx / maxVal)) * (chart.Height - 2));
+                    GlassRender.DrawChartTooltip(
+                        g, chart, hx, hy,
+                        "↓ " + SpeedTracker.FormatSpeed(nearest.Rx) + "   ↑ " + SpeedTracker.FormatSpeed(nearest.Tx),
+                        nearest.Utc.ToLocalTime().ToString("HH:mm:ss"),
+                        dark, _s);
+                }
             }
             else
             {
@@ -681,9 +794,11 @@ namespace NetcrazeProfiles
                 g.DrawString(host, hf, hb, new RectangleF(r.Right - padX - S(110), r.Top + S(8), S(110), S(20)), MakeTrimFormat(StringAlignment.Far));
 
             string curTxt = (st.CurrentMs != int.MinValue) ? PingMonitor.Format(st.CurrentMs) : "—";
+            if (_routerPingTracker != null && _routerPingTracker.CurrentMs >= 0)
+                curTxt += "  (" + L.T("gw ", "роут. ") + _routerPingTracker.CurrentMs + L.T("ms", "мс") + ")";
             using (Font cf = MakeUiFont(11.3f, FontStyle.Bold))
             using (Brush cb = new SolidBrush(lineCol))
-                g.DrawString(curTxt, cf, cb, new RectangleF(r.Left + padX, r.Top + S(29), r.Width / 2, S(16)), MakeTrimFormat(StringAlignment.Near));
+                g.DrawString(curTxt, cf, cb, new RectangleF(r.Left + padX, r.Top + S(29), r.Width * 0.65f, S(16)), MakeTrimFormat(StringAlignment.Near));
 
             string lossTxt = st.TotalSamples > 0
                 ? (L.T("loss ", "потери ") + st.LossPct.ToString("0.#", CultureInfo.InvariantCulture) + "%")
@@ -691,7 +806,7 @@ namespace NetcrazeProfiles
             Color lossCol = st.LossPct > 0 ? Color.FromArgb(248, 113, 113) : textMuted;
             using (Font lf = MakeUiFont(10.5f, st.LossPct > 0 ? FontStyle.Bold : FontStyle.Regular))
             using (Brush lb = new SolidBrush(lossCol))
-                g.DrawString(lossTxt, lf, lb, new RectangleF(r.Left + r.Width / 2, r.Top + S(29), r.Width / 2 - padX, S(16)), MakeTrimFormat(StringAlignment.Far));
+                g.DrawString(lossTxt, lf, lb, new RectangleF(r.Left + r.Width * 0.62f, r.Top + S(29), r.Width * 0.38f - padX, S(16)), MakeTrimFormat(StringAlignment.Far));
 
             Rectangle chart = new Rectangle(r.Left + padX, r.Top + S(50), r.Width - padX * 2, Math.Max(S(36), r.Height - S(86)));
             DrawGrid(g, chart, dividerCol);
@@ -701,11 +816,32 @@ namespace NetcrazeProfiles
             {
                 double maxMs = Math.Max(50.0, st.MaxMs * 1.2);
                 DrawPingChart(g, chart, nowUtc, window, pts, maxMs, lineCol, SF(1.8f));
+                if (_policyEvents != null)
+                    GlassRender.DrawPolicyEventMarkers(g, chart, nowUtc, window, _policyEvents.GetWindow(nowUtc, window), _s, true);
 
                 string scaleTxt = ((int)Math.Round(maxMs)) + L.T(" ms", " мс");
                 using (Font lf = MakeUiFont(9.5f, FontStyle.Regular))
                 using (Brush lb = new SolidBrush(Color.FromArgb(165, textMuted.R, textMuted.G, textMuted.B)))
                     g.DrawString(scaleTxt, lf, lb, new RectangleF(chart.Left + S(2), chart.Top - S(1), S(80), S(13)), MakeTrimFormat(StringAlignment.Near));
+
+                if (chart.Contains(_mousePt))
+                {
+                    DateTime startUtc = nowUtc - window;
+                    double frac = (_mousePt.X - chart.Left) / (double)Math.Max(1, chart.Width);
+                    DateTime targetUtc = startUtc.AddSeconds(frac * window.TotalSeconds);
+                    PingPoint nearest = pts[0];
+                    double bestDiff = Math.Abs((pts[0].Utc - targetUtc).TotalSeconds);
+                    for (int i = 1; i < pts.Count; i++)
+                    {
+                        double d = Math.Abs((pts[i].Utc - targetUtc).TotalSeconds);
+                        if (d < bestDiff) { bestDiff = d; nearest = pts[i]; }
+                    }
+                    double t = (nearest.Utc - startUtc).TotalSeconds / Math.Max(1.0, window.TotalSeconds);
+                    float hx = chart.Left + (float)(Math.Max(0, Math.Min(1, t)) * chart.Width);
+                    float hy = nearest.Ms < 0 ? chart.Top + S(4) : chart.Bottom - (float)(Math.Max(0, Math.Min(1, nearest.Ms / maxMs)) * (chart.Height - 2));
+                    string val = nearest.Ms < 0 ? L.T("timeout (loss)", "таймаут (потеря)") : (nearest.Ms + L.T(" ms", " мс"));
+                    GlassRender.DrawChartTooltip(g, chart, hx, hy, val, nearest.Utc.ToLocalTime().ToString("HH:mm:ss"), dark, _s);
+                }
             }
             else
             {
@@ -719,7 +855,8 @@ namespace NetcrazeProfiles
                 g.DrawLine(dp, r.Left + padX, fy, r.Right - padX, fy);
 
             string summary = st.HasData && st.MaxMs > 0
-                ? (L.T("min ", "мин ") + st.MinMs + " · " + L.T("avg ", "сред ") + st.AvgMs + " · " + L.T("max ", "макс ") + st.MaxMs + L.T(" ms", " мс"))
+                ? (L.T("min ", "мин ") + st.MinMs + " · " + L.T("avg ", "сред ") + st.AvgMs + " · " + L.T("max ", "макс ") + st.MaxMs +
+                   " · " + L.T("jit ", "джит ") + st.JitterMs + L.T(" ms", " мс"))
                 : L.T("waiting for samples...", "ожидание замеров...");
             using (Font ff = MakeUiFont(10.0f, FontStyle.Regular))
             using (Brush fb = new SolidBrush(textMuted))
@@ -776,10 +913,34 @@ namespace NetcrazeProfiles
             {
                 DrawSysArea(g, chart, nowUtc, window, pts, true, ramCol, 28, SF(1.6f));
                 DrawSysArea(g, chart, nowUtc, window, pts, false, cpuCol, 46, SF(1.8f));
+                if (_policyEvents != null)
+                    GlassRender.DrawPolicyEventMarkers(g, chart, nowUtc, window, _policyEvents.GetWindow(nowUtc, window), _s, false);
 
                 using (Font lf = MakeUiFont(9.5f, FontStyle.Regular))
                 using (Brush lb = new SolidBrush(Color.FromArgb(165, textMuted.R, textMuted.G, textMuted.B)))
                     g.DrawString("100%", lf, lb, new RectangleF(chart.Left + S(2), chart.Top - S(1), S(45), S(13)), MakeTrimFormat(StringAlignment.Near));
+
+                if (chart.Contains(_mousePt))
+                {
+                    DateTime startUtc = nowUtc - window;
+                    double frac = (_mousePt.X - chart.Left) / (double)Math.Max(1, chart.Width);
+                    DateTime targetUtc = startUtc.AddSeconds(frac * window.TotalSeconds);
+                    SysPoint nearest = pts[0];
+                    double bestDiff = Math.Abs((pts[0].Utc - targetUtc).TotalSeconds);
+                    for (int i = 1; i < pts.Count; i++)
+                    {
+                        double d = Math.Abs((pts[i].Utc - targetUtc).TotalSeconds);
+                        if (d < bestDiff) { bestDiff = d; nearest = pts[i]; }
+                    }
+                    double t = (nearest.Utc - startUtc).TotalSeconds / Math.Max(1.0, window.TotalSeconds);
+                    float hx = chart.Left + (float)(Math.Max(0, Math.Min(1, t)) * chart.Width);
+                    float hy = chart.Bottom - (float)(Math.Max(0, Math.Min(1, nearest.CpuPct / 100.0)) * (chart.Height - 2));
+                    GlassRender.DrawChartTooltip(
+                        g, chart, hx, hy,
+                        "CPU " + Math.Round(nearest.CpuPct) + "%   RAM " + Math.Round(nearest.RamPct) + "%",
+                        nearest.Utc.ToLocalTime().ToString("HH:mm:ss"),
+                        dark, _s);
+                }
             }
             else
             {

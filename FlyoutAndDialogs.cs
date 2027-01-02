@@ -35,9 +35,15 @@ namespace NetcrazeProfiles
         private SpeedTracker _speedTracker;
         private PingTracker _pingTracker;
         private SystemStatsTracker _sysTracker;
+        private PolicyEventTracker _policyEvents;
         private string _selectedChartKey = SpeedTracker.AllSeriesKey;
         private Action<string> _onChartKeyChanged;
         private Action _onOpenMonitor;
+        private List<HostInfo> _hosts = new List<HostInfo>();
+        private Func<string, string, string, Task> _onSwitchHostPolicy;
+        private Action<string, string> _onWakeHost;
+        private bool _showDevicesView;
+        private Timer _fadeTimer;
         private List<double> _rxHistory;
         private List<double> _txHistory;
         private double _rxRate;
@@ -71,6 +77,7 @@ namespace NetcrazeProfiles
         private string _hoverId = "";
         private string _pressId = "";
         private string _copiedIp = "";
+        private Point _mousePt = new Point(-999, -999);
 
         private const int BaseW = 368;
         private const int BasePad = 14;
@@ -81,6 +88,10 @@ namespace NetcrazeProfiles
 
         // Cached layout coordinates (in physical pixels)
         private int _headerY;
+        private Rectangle _devicesBtnRect;
+        private int _devicesCardY;
+        private int _devicesCardH;
+        private List<HostInfo> _displayHosts = new List<HostInfo>();
         private int _wanCardY;
         private int _wanCardH;
         private int _sparkY;
@@ -281,10 +292,12 @@ namespace NetcrazeProfiles
             SystemStatsTracker sysTracker,
             string selectedChartKey,
             Action<string> onChartKeyChanged,
-            Action onOpenMonitor)
+            Action onOpenMonitor,
+            PolicyEventTracker policyEvents = null)
         {
             _pingTracker = pingTracker;
             _sysTracker = sysTracker;
+            _policyEvents = policyEvents;
             if (!string.IsNullOrEmpty(selectedChartKey))
                 _selectedChartKey = selectedChartKey;
             _onChartKeyChanged = onChartKeyChanged;
@@ -292,6 +305,126 @@ namespace NetcrazeProfiles
             ComputeLayout();
             PositionNearTray();
             Invalidate();
+        }
+
+        public void AttachDevices(
+            List<HostInfo> hosts,
+            Func<string, string, string, Task> onSwitchHostPolicy,
+            Action<string, string> onWakeHost)
+        {
+            _hosts = hosts != null ? new List<HostInfo>(hosts) : new List<HostInfo>();
+            _onSwitchHostPolicy = onSwitchHostPolicy;
+            _onWakeHost = onWakeHost;
+            ComputeLayout();
+            PositionNearTray();
+            Invalidate();
+        }
+
+        private List<HostInfo> BuildDisplayHosts()
+        {
+            List<HostInfo> pinned = new List<HostInfo>();
+            List<HostInfo> online = new List<HostInfo>();
+            List<HostInfo> offline = new List<HostInfo>();
+            string targetMac = NetworkHelper.NormalizeMac(_cfg.TargetMac);
+
+            for (int i = 0; i < _hosts.Count; i++)
+            {
+                HostInfo h = _hosts[i];
+                if (h == null || string.IsNullOrEmpty(h.Mac)) continue;
+                if (_cfg.IsPinned(h.Mac)) pinned.Add(h);
+                else if (h.Active) online.Add(h);
+                else offline.Add(h);
+            }
+
+            pinned.Sort((a, b) =>
+            {
+                bool at = string.Equals(a.Mac, targetMac, StringComparison.OrdinalIgnoreCase);
+                bool bt = string.Equals(b.Mac, targetMac, StringComparison.OrdinalIgnoreCase);
+                if (at != bt) return at ? -1 : 1;
+                if (a.Active != b.Active) return a.Active ? -1 : 1;
+                return string.Compare(a.DisplayName, b.DisplayName, StringComparison.OrdinalIgnoreCase);
+            });
+            online.Sort((a, b) => string.Compare(a.DisplayName, b.DisplayName, StringComparison.OrdinalIgnoreCase));
+            offline.Sort((a, b) => string.Compare(a.DisplayName, b.DisplayName, StringComparison.OrdinalIgnoreCase));
+
+            List<HostInfo> result = new List<HostInfo>();
+            for (int i = 0; i < pinned.Count && result.Count < 7; i++) result.Add(pinned[i]);
+            for (int i = 0; i < online.Count && result.Count < 7; i++) result.Add(online[i]);
+            if (result.Count < 4)
+            {
+                for (int i = 0; i < offline.Count && result.Count < 4; i++) result.Add(offline[i]);
+            }
+            return result;
+        }
+
+        private string GetNextPolicyId(string currentId)
+        {
+            if (_tilePolicies.Count == 0) return "";
+            int idx = -1;
+            for (int i = 0; i < _tilePolicies.Count; i++)
+            {
+                if (string.Equals(_tilePolicies[i].Id ?? "", currentId ?? "", StringComparison.OrdinalIgnoreCase))
+                {
+                    idx = i;
+                    break;
+                }
+            }
+            int nextIdx = (idx + 1) % _tilePolicies.Count;
+            return _tilePolicies[nextIdx].Id ?? "";
+        }
+
+        private void ToggleDevicesView()
+        {
+            int oldBottom = Bottom;
+            _showDevicesView = !_showDevicesView;
+            ComputeLayout();
+            Screen scr = Screen.FromPoint(Location);
+            Rectangle wa = scr.WorkingArea;
+            int newTop = Math.Max(wa.Top + 12, Math.Min(wa.Bottom - Height - 12, oldBottom - Height));
+            Top = newTop;
+            Invalidate();
+        }
+
+        protected override void OnShown(EventArgs e)
+        {
+            base.OnShown(e);
+            try
+            {
+                Opacity = 0.65;
+                _fadeTimer = new Timer { Interval = 16 };
+                _fadeTimer.Tick += (s, args) =>
+                {
+                    if (IsDisposed) { StopFadeTimer(); return; }
+                    double next = Opacity + 0.055;
+                    if (next >= 1.0)
+                    {
+                        Opacity = 1.0;
+                        StopFadeTimer();
+                    }
+                    else
+                    {
+                        Opacity = next;
+                    }
+                };
+                _fadeTimer.Start();
+            }
+            catch { Opacity = 1.0; }
+        }
+
+        private void StopFadeTimer()
+        {
+            if (_fadeTimer != null)
+            {
+                try { _fadeTimer.Stop(); } catch { }
+                try { _fadeTimer.Dispose(); } catch { }
+                _fadeTimer = null;
+            }
+        }
+
+        protected override void OnFormClosed(FormClosedEventArgs e)
+        {
+            StopFadeTimer();
+            base.OnFormClosed(e);
         }
 
         public void UpdateLiveStats(int pingMs, SpeedTracker speedTracker)
@@ -350,8 +483,86 @@ namespace NetcrazeProfiles
 
             int y = S(16);
             _headerY = y;
+            bool showPing = _pingMs != int.MinValue && !_awayMode;
+            int pingPillW = showPing ? S(66) : 0;
+            _devicesBtnRect = Rectangle.Empty;
+            if (_hosts.Count > 0 || _showDevicesView)
+            {
+                int dbSz = S(26);
+                int dbX = _formW - _pad - pingPillW - (showPing ? S(6) : 0) - dbSz;
+                _devicesBtnRect = new Rectangle(dbX, _headerY + S(5), dbSz, dbSz);
+                _hits.Add(new HitRegion
+                {
+                    Id = "btn_devices",
+                    Rect = _devicesBtnRect,
+                    OnClick = ToggleDevicesView
+                });
+            }
             y += S(48);
 
+            _displayHosts = _showDevicesView ? BuildDisplayHosts() : new List<HostInfo>();
+            _devicesCardY = 0;
+            _devicesCardH = 0;
+            if (_showDevicesView)
+            {
+                _showWanCard = false;
+                _showSparkCard = false;
+                _devicesCardY = y;
+                int devHeaderH = S(30);
+                int devRowH = S(36);
+                int rowsCount = Math.Max(1, _displayHosts.Count);
+                _devicesCardH = devHeaderH + rowsCount * devRowH + S(6);
+
+                // Back button in devices card header
+                _hits.Add(new HitRegion
+                {
+                    Id = "dev_back",
+                    Rect = new Rectangle(_pad + _innerW - S(72), _devicesCardY + S(4), S(64), S(22)),
+                    OnClick = ToggleDevicesView
+                });
+
+                for (int i = 0; i < _displayHosts.Count; i++)
+                {
+                    HostInfo h = _displayHosts[i];
+                    int ry = _devicesCardY + devHeaderH + i * devRowH;
+                    bool showWol = !h.Active && _onWakeHost != null;
+                    int wolW = showWol ? S(28) : 0;
+                    int chipW = S(88);
+                    int chipX = _pad + _innerW - S(10) - wolW - (showWol ? S(5) : 0) - chipW;
+                    Rectangle chipRect = new Rectangle(chipX, ry + S(7), chipW, S(22));
+                    HostInfo hostCopy = h;
+                    _hits.Add(new HitRegion
+                    {
+                        Id = "dev_pol_" + i,
+                        Rect = chipRect,
+                        OnClick = async () =>
+                        {
+                            if (_onSwitchHostPolicy == null) return;
+                            string nextPol = GetNextPolicyId(hostCopy.Policy);
+                            string nextLabel = ResolveShortPolicyLabel(nextPol);
+                            await _onSwitchHostPolicy(hostCopy.Mac, nextPol, nextLabel);
+                            hostCopy.Policy = nextPol;
+                            Invalidate();
+                        }
+                    });
+                    if (showWol)
+                    {
+                        Rectangle wolRect = new Rectangle(_pad + _innerW - S(10) - wolW, ry + S(7), wolW, S(22));
+                        _hits.Add(new HitRegion
+                        {
+                            Id = "dev_wol_" + i,
+                            Rect = wolRect,
+                            OnClick = () =>
+                            {
+                                if (_onWakeHost != null) _onWakeHost(hostCopy.Mac, hostCopy.DisplayName);
+                            }
+                        });
+                    }
+                }
+                y += _devicesCardH + S(10);
+            }
+            else
+            {
             _showWanCard = _wans.Count > 0;
             if (_showWanCard)
             {
@@ -511,6 +722,7 @@ namespace NetcrazeProfiles
             }
             int tileRows = (pCount + _tileCols - 1) / _tileCols;
             y += tileRows * _tileH + Math.Max(0, tileRows - 1) * _tileGap + S(10);
+            } // end else (!_showDevicesView)
 
             // Controls card: Auto-switch toggle + symmetric Pause row + explicit Temp switch row
             bool isTempActive = _tempSwitchUntilUtc > DateTime.UtcNow;
@@ -649,6 +861,8 @@ namespace NetcrazeProfiles
         protected override void OnMouseMove(MouseEventArgs e)
         {
             base.OnMouseMove(e);
+            Point prevPt = _mousePt;
+            _mousePt = e.Location;
             HitRegion h = HitTest(e.Location);
             string id = h != null ? h.Id : "";
             if (id != _hoverId)
@@ -657,18 +871,23 @@ namespace NetcrazeProfiles
                 Cursor = string.IsNullOrEmpty(id) ? Cursors.Default : Cursors.Hand;
                 Invalidate();
             }
+            else if (_sparkBodyRect.Contains(e.Location) && prevPt != _mousePt)
+            {
+                Invalidate();
+            }
         }
 
         protected override void OnMouseLeave(EventArgs e)
         {
             base.OnMouseLeave(e);
+            _mousePt = new Point(-999, -999);
             if (!string.IsNullOrEmpty(_hoverId) || !string.IsNullOrEmpty(_pressId))
             {
                 _hoverId = "";
                 _pressId = "";
                 Cursor = Cursors.Default;
-                Invalidate();
             }
+            Invalidate();
         }
 
         protected override void OnMouseDown(MouseEventArgs e)
@@ -769,11 +988,12 @@ namespace NetcrazeProfiles
             if (string.IsNullOrWhiteSpace(devName)) devName = "Netcraze Profiles";
             bool showPing = _pingMs != int.MinValue && !_awayMode;
             int pingPillW = showPing ? S(66) : 0;
+            int devReserve = !_devicesBtnRect.IsEmpty ? (_devicesBtnRect.Width + S(6)) : 0;
 
             using (Font fTitle = MakeDisplayFontPx(14.5f, FontStyle.Bold))
             using (Brush bt = new SolidBrush(textPrimary))
             {
-                g.DrawString(devName, fTitle, bt, new RectangleF(_pad + S(46), _headerY, _innerW - S(46) - pingPillW - (showPing ? S(8) : 0), S(21)), MakeTrimFormat(StringAlignment.Near));
+                g.DrawString(devName, fTitle, bt, new RectangleF(_pad + S(46), _headerY, _innerW - S(46) - pingPillW - (showPing ? S(8) : 0) - devReserve, S(21)), MakeTrimFormat(StringAlignment.Near));
             }
 
             string statusText;
@@ -785,7 +1005,39 @@ namespace NetcrazeProfiles
             using (Font fSub = MakeUiFont(11.5f, FontStyle.Regular))
             using (Brush bm = new SolidBrush(textMuted))
             {
-                g.DrawString(statusText, fSub, bm, new RectangleF(_pad + S(46), _headerY + S(20), _innerW - S(46), S(18)), MakeTrimFormat(StringAlignment.Near));
+                g.DrawString(statusText, fSub, bm, new RectangleF(_pad + S(46), _headerY + S(20), _innerW - S(46) - devReserve, S(18)), MakeTrimFormat(StringAlignment.Near));
+            }
+
+            if (!_devicesBtnRect.IsEmpty)
+            {
+                bool dhov = _hoverId == "btn_devices";
+                bool dprs = _pressId == "btn_devices";
+                Color dFill = _showDevicesView
+                    ? _accentFill
+                    : (dprs ? pillPress : (dhov ? pillHover : pillFill));
+                if (_showDevicesView)
+                {
+                    using (GraphicsPath dp = ThemeHelper.CreateRoundedRect(_devicesBtnRect, S(7)))
+                    using (Brush db = new SolidBrush(dFill))
+                        g.FillPath(db, dp);
+                }
+                else
+                {
+                    DrawElevatedGlassCard(g, _devicesBtnRect, S(7), dFill, cardBorderTop, cardBorder);
+                }
+                Color dFg = _showDevicesView ? _accentFg : (dhov ? textPrimary : textMuted);
+                if (ThemeHelper.HasIconFont)
+                {
+                    using (Font icf = MakeIconFontPx(12.0f))
+                    using (Brush db = new SolidBrush(dFg))
+                        g.DrawString(FluentGlyphs.Devices, icf, db, _devicesBtnRect, MakeCenterFormat());
+                }
+                else
+                {
+                    using (Font df = MakeUiFont(10.0f, FontStyle.Bold))
+                    using (Brush db = new SolidBrush(dFg))
+                        g.DrawString("D", df, db, _devicesBtnRect, MakeCenterFormat());
+                }
             }
 
             if (showPing)
@@ -802,6 +1054,112 @@ namespace NetcrazeProfiles
                     g.DrawString(pTxt, pf, pb, new RectangleF(pr.Left + S(17), pr.Top, pr.Width - S(22), pr.Height), MakeTrimFormat(StringAlignment.Center));
             }
 
+            // 2. Devices & WoL drill-in panel OR Multi-WAN + Sparkline + Policy Tiles
+            if (_showDevicesView)
+            {
+                Rectangle dr = new Rectangle(_pad, _devicesCardY, _innerW, _devicesCardH);
+                DrawElevatedGlassCard(g, dr, S(8), cardFill, cardBorderTop, cardBorder);
+                int devHeaderH = S(30);
+                int devRowH = S(36);
+
+                string devTitle = L.T("Devices & Wake-on-LAN", "Устройства и WoL") + " (" + _hosts.Count + ")";
+                using (Font fdh = MakeUiFont(11.5f, FontStyle.Bold))
+                using (Brush bdh = new SolidBrush(textPrimary))
+                    g.DrawString(devTitle, fdh, bdh, new RectangleF(_pad + S(12), _devicesCardY + S(4), _innerW - S(92), devHeaderH - S(4)), MakeTrimFormat(StringAlignment.Near));
+
+                Rectangle backRect = new Rectangle(_pad + _innerW - S(72), _devicesCardY + S(4), S(64), S(22));
+                DrawPillButton(g, backRect, L.T("Back", "Назад"), "dev_back", pillFill, pillHover, pillPress, pillBorder, textMuted, false);
+
+                using (Pen dp = new Pen(dividerCol, 1f))
+                    g.DrawLine(dp, _pad + S(10), _devicesCardY + devHeaderH, _pad + _innerW - S(10), _devicesCardY + devHeaderH);
+
+                if (_displayHosts.Count == 0)
+                {
+                    using (Font fEmpty = MakeUiFont(11.3f, FontStyle.Regular))
+                    using (Brush bEmpty = new SolidBrush(textMuted))
+                        g.DrawString(L.EmptyDevices, fEmpty, bEmpty, new RectangleF(_pad + S(12), _devicesCardY + devHeaderH, _innerW - S(24), devRowH), MakeCenterFormat());
+                }
+                else
+                {
+                    string targetMac = NetworkHelper.NormalizeMac(_cfg.TargetMac);
+                    for (int i = 0; i < _displayHosts.Count; i++)
+                    {
+                        HostInfo hostItem = _displayHosts[i];
+                        int ry = _devicesCardY + devHeaderH + i * devRowH;
+                        if (i > 0)
+                        {
+                            using (Pen dp = new Pen(dividerCol, 1f))
+                                g.DrawLine(dp, _pad + S(12), ry, _pad + _innerW - S(12), ry);
+                        }
+
+                        Color dotCol = hostItem.Active ? Color.FromArgb(52, 211, 153) : Color.FromArgb(148, 163, 184);
+                        int dotSz = S(7);
+                        using (Brush db = new SolidBrush(dotCol))
+                            g.FillEllipse(db, _pad + S(12), ry + (devRowH - dotSz) / 2, dotSz, dotSz);
+
+                        bool showWol = !hostItem.Active && _onWakeHost != null;
+                        int wolW = showWol ? S(28) : 0;
+                        int chipW = S(88);
+                        int chipX = _pad + _innerW - S(10) - wolW - (showWol ? S(5) : 0) - chipW;
+
+                        bool isTarget = string.Equals(hostItem.Mac, targetMac, StringComparison.OrdinalIgnoreCase);
+                        string hName = hostItem.DisplayName;
+                        using (Font fn = MakeUiFont(11.6f, isTarget ? FontStyle.Bold : FontStyle.Regular))
+                        using (Brush bn = new SolidBrush(hostItem.Active ? textPrimary : textMuted))
+                            g.DrawString(hName, fn, bn, new RectangleF(_pad + S(26), ry, chipX - (_pad + S(32)), devRowH), MakeTrimFormat(StringAlignment.Near));
+
+                        string polLabel = ResolveShortPolicyLabel(hostItem.Policy ?? "");
+                        Color polCol = PolicyStyleHelper.ResolveColor(_cfg, hostItem.Policy);
+                        Rectangle chipRect = new Rectangle(chipX, ry + S(7), chipW, S(22));
+                        string chipId = "dev_pol_" + i;
+                        bool chov = _hoverId == chipId;
+                        bool cprs = _pressId == chipId;
+                        Color cBg = cprs
+                            ? Color.FromArgb(dark ? 82 : 66, polCol.R, polCol.G, polCol.B)
+                            : (chov ? Color.FromArgb(dark ? 62 : 48, polCol.R, polCol.G, polCol.B) : Color.FromArgb(dark ? 40 : 28, polCol.R, polCol.G, polCol.B));
+                        using (GraphicsPath cp = ThemeHelper.CreateRoundedRect(chipRect, S(5)))
+                        using (Brush cb = new SolidBrush(cBg))
+                        using (Pen cpen = new Pen(Color.FromArgb(dark ? 90 : 75, polCol.R, polCol.G, polCol.B), 1f))
+                        {
+                            g.FillPath(cb, cp);
+                            g.DrawPath(cpen, cp);
+                        }
+                        Color cFg = dark ? ThemeHelper.Blend(polCol, Color.White, 0.35) : ThemeHelper.Blend(polCol, Color.Black, 0.2);
+                        using (Font cf = MakeUiFont(10.2f, FontStyle.Bold))
+                        using (Brush cfb = new SolidBrush(cFg))
+                            g.DrawString(polLabel, cf, cfb, new RectangleF(chipRect.X + S(4), chipRect.Y, chipRect.Width - S(8), chipRect.Height), MakeTrimFormat(StringAlignment.Center));
+
+                        if (showWol)
+                        {
+                            Rectangle wolRect = new Rectangle(_pad + _innerW - S(10) - wolW, ry + S(7), wolW, S(22));
+                            string wId = "dev_wol_" + i;
+                            bool whov = _hoverId == wId;
+                            bool wprs = _pressId == wId;
+                            using (GraphicsPath wp = ThemeHelper.CreateRoundedRect(wolRect, S(5)))
+                            using (Brush wb = new SolidBrush(wprs ? pillPress : (whov ? pillHover : pillFill)))
+                            using (Pen wpen = new Pen(pillBorder, 1f))
+                            {
+                                g.FillPath(wb, wp);
+                                g.DrawPath(wpen, wp);
+                            }
+                            if (ThemeHelper.HasIconFont)
+                            {
+                                using (Font icf = MakeIconFontPx(11.0f))
+                                using (Brush ib = new SolidBrush(whov ? Color.FromArgb(52, 211, 153) : textMuted))
+                                    g.DrawString(FluentGlyphs.Power, icf, ib, wolRect, MakeCenterFormat());
+                            }
+                            else
+                            {
+                                using (Font wf = MakeUiFont(9.5f, FontStyle.Bold))
+                                using (Brush ib = new SolidBrush(textMuted))
+                                    g.DrawString("W", wf, ib, wolRect, MakeCenterFormat());
+                            }
+                        }
+                    }
+                }
+            }
+            else
+            {
             // 2. Multi-WAN providers glass card
             if (_showWanCard)
             {
@@ -983,6 +1341,7 @@ namespace NetcrazeProfiles
                     }
                 }
             }
+            } // end else (!_showDevicesView)
 
             // 5. Automation & Timed switch glass card
             Rectangle crAll = new Rectangle(_pad, _ctrlCardY, _innerW, _ctrlCardH);
@@ -1259,7 +1618,7 @@ namespace NetcrazeProfiles
 
                 string leftTxt = _pingMs != int.MinValue ? PingMonitor.Format(_pingMs) : "—";
                 string rightTxt = pst.HasData && pst.MaxMs > 0
-                    ? (pst.MinMs + "/" + pst.AvgMs + "/" + pst.MaxMs + L.T(" ms", " мс") + (pst.LossPct > 0 ? (" · " + pst.LossPct.ToString("0.#", System.Globalization.CultureInfo.InvariantCulture) + "%") : ""))
+                    ? (pst.AvgMs + "/" + pst.MaxMs + L.T("ms", "мс") + " · " + L.T("j", "д") + pst.JitterMs + (pst.LossPct > 0 ? (" · " + pst.LossPct.ToString("0.#", System.Globalization.CultureInfo.InvariantCulture) + "%") : ""))
                     : L.T("latency", "задержка");
 
                 using (Font bold = MakeUiFont(11.1f, FontStyle.Bold))
@@ -1281,6 +1640,15 @@ namespace NetcrazeProfiles
                     for (int i = 0; i < ppts.Count; i++) { if (ppts[i].Ms > maxMs) maxMs = ppts[i].Ms; }
                     maxMs *= 1.2;
                     DrawPingSparkSeries(g, chart, ppts, maxMs, pCol, SF(1.6f));
+                    if (chart.Contains(_mousePt))
+                    {
+                        float frac = (_mousePt.X - chart.Left) / (float)Math.Max(1, chart.Width);
+                        int idx = Math.Max(0, Math.Min(ppts.Count - 1, (int)Math.Round(frac * (ppts.Count - 1))));
+                        float hx = chart.Left + (idx / (float)Math.Max(1, ppts.Count - 1)) * chart.Width;
+                        float hy = ppts[idx].Ms < 0 ? chart.Top + S(4) : chart.Bottom - (float)(Math.Max(0, Math.Min(1, ppts[idx].Ms / maxMs)) * (chart.Height - 2));
+                        string val = ppts[idx].Ms < 0 ? L.T("timeout", "таймаут") : (ppts[idx].Ms + L.T(" ms", " мс"));
+                        GlassRender.DrawChartTooltip(g, chart, hx, hy, val, ppts[idx].Utc.ToLocalTime().ToString("HH:mm:ss"), dark, _s);
+                    }
                 }
             }
             else if (string.Equals(_selectedChartKey, "__SYS__", StringComparison.OrdinalIgnoreCase))
@@ -1308,6 +1676,15 @@ namespace NetcrazeProfiles
                 {
                     DrawSparkSeries(g, chart, ramH, 100.0, ramCol, 28, SF(1.5f));
                     DrawSparkSeries(g, chart, cpuH, 100.0, cpuCol, 48, SF(1.6f));
+                    if (chart.Contains(_mousePt))
+                    {
+                        float frac = (_mousePt.X - chart.Left) / (float)Math.Max(1, chart.Width);
+                        int idx = Math.Max(0, Math.Min(cpuH.Count - 1, (int)Math.Round(frac * (cpuH.Count - 1))));
+                        float hx = chart.Left + (idx / (float)Math.Max(1, cpuH.Count - 1)) * chart.Width;
+                        float hy = chart.Bottom - (float)(Math.Max(0, Math.Min(1, cpuH[idx] / 100.0)) * (chart.Height - 2));
+                        double rv = idx < ramH.Count ? ramH[idx] : 0;
+                        GlassRender.DrawChartTooltip(g, chart, hx, hy, "CPU " + Math.Round(cpuH[idx]) + "% · RAM " + Math.Round(rv) + "%", "", dark, _s);
+                    }
                 }
             }
             else
@@ -1359,6 +1736,15 @@ namespace NetcrazeProfiles
 
                     DrawSparkSeries(g, chart, txH, maxVal, txCol, 30, SF(1.6f));
                     DrawSparkSeries(g, chart, rxH, maxVal, rxCol, 48, SF(1.6f));
+                    if (chart.Contains(_mousePt) && rxH != null && rxH.Count >= 2)
+                    {
+                        float frac = (_mousePt.X - chart.Left) / (float)Math.Max(1, chart.Width);
+                        int idx = Math.Max(0, Math.Min(rxH.Count - 1, (int)Math.Round(frac * (rxH.Count - 1))));
+                        float hx = chart.Left + (idx / (float)Math.Max(1, rxH.Count - 1)) * chart.Width;
+                        float hy = chart.Bottom - (float)(Math.Max(0, Math.Min(1, rxH[idx] / maxVal)) * (chart.Height - 2));
+                        double txv = (txH != null && idx < txH.Count) ? txH[idx] : 0;
+                        GlassRender.DrawChartTooltip(g, chart, hx, hy, "↓ " + SpeedTracker.FormatSpeed(rxH[idx]) + " · ↑ " + SpeedTracker.FormatSpeed(txv), "", dark, _s);
+                    }
                 }
             }
 
@@ -1449,10 +1835,16 @@ namespace NetcrazeProfiles
     {
         private readonly ThemePalette _p;
         private readonly ListBox _list;
+        private readonly Func<string> _onBuildDiagnosticReport;
 
-        public EventLogForm()
+        public EventLogForm() : this(null)
+        {
+        }
+
+        public EventLogForm(Func<string> onBuildDiagnosticReport)
         {
             _p = ThemeHelper.GetPalette(false);
+            _onBuildDiagnosticReport = onBuildDiagnosticReport;
 
             Text = L.T("Netcraze Profiles — Event Log", "Netcraze Profiles — Журнал событий");
             Icon = IconFactory.LoadAppIcon();
@@ -1508,15 +1900,49 @@ namespace NetcrazeProfiles
                 Text = L.T("Copy all", "Копировать"),
                 Left = 18,
                 Top = 13,
-                Width = 122,
+                Width = 116,
                 Height = 32
             };
             btnCopy.Click += (s, e) => CopyAll();
 
+            int clearLeft = 142;
+            if (_onBuildDiagnosticReport != null)
+            {
+                ModernButton btnDiag = new ModernButton(_p, false)
+                {
+                    IconGlyph = FluentGlyphs.Shield,
+                    Text = L.T("Copy report", "Копировать отчёт"),
+                    Left = 142,
+                    Top = 13,
+                    Width = 158,
+                    Height = 32
+                };
+                btnDiag.Click += (s, e) =>
+                {
+                    try
+                    {
+                        string rep = _onBuildDiagnosticReport();
+                        if (!string.IsNullOrEmpty(rep))
+                        {
+                            Clipboard.SetText(rep);
+                            EventLog.Add(LogLevel.Info, L.T("Sanitized diagnostic report copied.", "Диагностический отчёт (без секретов) скопирован."));
+                            FluentMessageBox.Show(
+                                this,
+                                L.T("Diagnostic report copied to clipboard.\nTokens, passwords and full WAN IPs are excluded.",
+                                    "Диагностический отчёт скопирован в буфер.\nТокены, пароли и полные WAN IP исключены."),
+                                "Netcraze Profiles", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                        }
+                    }
+                    catch { }
+                };
+                footer.Controls.Add(btnDiag);
+                clearLeft = 308;
+            }
+
             ModernButton btnClear = new ModernButton(_p, false)
             {
                 Text = L.T("Clear", "Очистить"),
-                Left = 148,
+                Left = clearLeft,
                 Top = 13,
                 Width = 98,
                 Height = 32

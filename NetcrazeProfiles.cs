@@ -14,8 +14,8 @@ using System.Windows.Forms;
 [assembly: AssemblyProduct("Netcraze Profiles")]
 [assembly: AssemblyCompany("freize")]
 [assembly: AssemblyDescription("Netcraze Profiles — Keenetic / Netcraze policy switcher")]
-[assembly: AssemblyVersion("1.4.1.0")]
-[assembly: AssemblyFileVersion("1.4.1.0")]
+[assembly: AssemblyVersion("1.5.0.0")]
+[assembly: AssemblyFileVersion("1.5.0.0")]
 
 namespace NetcrazeProfiles
 {
@@ -52,6 +52,14 @@ namespace NetcrazeProfiles
         public string AuthMode { get; set; }
         public string DetectedFirmware { get; set; }
         public string AuthScheme { get; set; }
+        public string SelectedSparkKey { get; set; }
+        public int MonitorWindowSec { get; set; }
+        public bool MonitorPinned { get; set; }
+        public int HighPingAlertMs { get; set; }
+        public bool MiniWidgetEnabled { get; set; }
+        public int MiniWidgetX { get; set; }
+        public int MiniWidgetY { get; set; }
+        public List<SceneRule> Scenes { get; set; }
 
         public AppConfig()
         {
@@ -86,6 +94,14 @@ namespace NetcrazeProfiles
             AuthMode = "";
             DetectedFirmware = "";
             AuthScheme = "";
+            SelectedSparkKey = SpeedTracker.AllSeriesKey;
+            MonitorWindowSec = 300;
+            MonitorPinned = false;
+            HighPingAlertMs = 0;
+            MiniWidgetEnabled = false;
+            MiniWidgetX = -1;
+            MiniWidgetY = -1;
+            Scenes = new List<SceneRule>();
         }
 
         public string GetEffectiveAuthMode()
@@ -303,8 +319,11 @@ namespace NetcrazeProfiles
         private List<WanInfo> _cachedWans = new List<WanInfo>();
         private readonly SpeedTracker _speedTracker = new SpeedTracker();
         private readonly PingTracker _pingTracker = new PingTracker();
+        private readonly PingTracker _routerPingTracker = new PingTracker();
         private readonly SystemStatsTracker _sysTracker = new SystemStatsTracker();
+        private readonly PolicyEventTracker _policyEvents = new PolicyEventTracker();
         private string _selectedSparkKey = SpeedTracker.AllSeriesKey;
+        private DateTime _lastHighPingAlertUtc = DateTime.MinValue;
         private readonly Dictionary<string, bool> _lastWanState = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
         private bool _wanStateInitialized = false;
         private string _failoverWatchedWanId = "";
@@ -338,12 +357,18 @@ namespace NetcrazeProfiles
         private FluentMenuForm _fluentMenu;
         private EventLogForm _logForm;
         private MonitorForm _monitorForm;
+        private MiniWidgetForm _miniWidget;
+        private GuestWifiState _guestWifi = new GuestWifiState();
+        private DateTime _guestWifiOffAtUtc = DateTime.MinValue;
+        private DateTime _lastGuestWifiPollUtc = DateTime.MinValue;
         private DateTime _lastFlyoutClosedUtc = DateTime.MinValue;
         private DateTime _lastMenuClosedUtc = DateTime.MinValue;
 
         public TrayAppContext()
         {
             _cfg = ConfigStore.Load();
+            if (!string.IsNullOrEmpty(_cfg.SelectedSparkKey))
+                _selectedSparkKey = _cfg.SelectedSparkKey;
             L.SetLanguage(_cfg.Language);
             RebuildClient();
 
@@ -371,6 +396,7 @@ namespace NetcrazeProfiles
             string verText = appVer.Major + "." + appVer.Minor + "." + Math.Max(0, appVer.Build);
             EventLog.Add(LogLevel.Info, L.T("Netcraze Profiles started (v" + verText + ").", "Netcraze Profiles запущено (v" + verText + ")."));
 
+            Microsoft.Win32.SystemEvents.UserPreferenceChanged += OnSystemThemeChanged;
             if (!IsConfigured())
             {
                 UpdateTrayVisuals();
@@ -392,6 +418,7 @@ namespace NetcrazeProfiles
             {
                 UpdateTrayVisuals();
             }
+            SyncMiniWidgetVisibility();
         }
 
         private bool CheckHomeNetworkState(bool logChange)
@@ -438,8 +465,38 @@ namespace NetcrazeProfiles
             try
             {
                 string host = string.IsNullOrWhiteSpace(_cfg.PingHost) ? "1.1.1.1" : _cfg.PingHost.Trim();
-                _pingMs = await PingMonitor.PingAsync(host);
-                _pingTracker.Add(_pingMs, DateTime.UtcNow);
+                Task<int> tNet = PingMonitor.PingAsync(host);
+                Task<int> tGw = null;
+                Uri routerUri;
+                if (!string.IsNullOrWhiteSpace(_cfg.RouterUrl) && Uri.TryCreate(_cfg.RouterUrl, UriKind.Absolute, out routerUri) && !string.IsNullOrEmpty(routerUri.Host))
+                {
+                    tGw = PingMonitor.PingAsync(routerUri.Host);
+                }
+
+                _pingMs = await tNet;
+                DateTime now = DateTime.UtcNow;
+                _pingTracker.Add(_pingMs, now);
+
+                if (tGw != null)
+                {
+                    try
+                    {
+                        int gwMs = await tGw;
+                        _routerPingTracker.Add(gwMs, now);
+                    }
+                    catch { }
+                }
+
+                if (_cfg.HighPingAlertMs > 0 && _pingMs >= _cfg.HighPingAlertMs &&
+                    (now - _lastHighPingAlertUtc).TotalMinutes >= 3)
+                {
+                    _lastHighPingAlertUtc = now;
+                    ShowTip(
+                        "Netcraze Profiles",
+                        L.T("High ping: " + _pingMs + " ms (threshold " + _cfg.HighPingAlertMs + " ms)",
+                            "Высокий пинг: " + _pingMs + " мс (порог " + _cfg.HighPingAlertMs + " мс)"),
+                        ToolTipIcon.Warning);
+                }
             }
             catch
             {
@@ -461,8 +518,9 @@ namespace NetcrazeProfiles
             }
             if (_monitorForm != null && !_monitorForm.IsDisposed)
             {
-                try { _monitorForm.UpdateTelemetry(_speedTracker, _pingTracker, _sysTracker, _cachedWans, _statusOk, _awayMode); } catch { }
+                try { _monitorForm.UpdateTelemetry(_speedTracker, _pingTracker, _sysTracker, _cachedWans, _statusOk, _awayMode, _routerPingTracker, _policyEvents); } catch { }
             }
+            PushMiniWidgetData();
         }
 
         private void UpdateTimerInterval()
@@ -798,6 +856,57 @@ namespace NetcrazeProfiles
             }
             items.Add(pauseItem);
 
+            // Scenes (multi-device one-click presets)
+            items.Add(FluentMenuItemData.SubMenu(L.T("Scenes", "Сценарии"), FluentGlyphs.Layers, () =>
+            {
+                List<FluentMenuItemData> slist = new List<FluentMenuItemData>();
+                if (_cfg.Scenes != null && _cfg.Scenes.Count > 0)
+                {
+                    for (int i = 0; i < _cfg.Scenes.Count; i++)
+                    {
+                        SceneRule sc = _cfg.Scenes[i];
+                        if (sc == null || string.IsNullOrWhiteSpace(sc.Name)) continue;
+                        SceneRule scCopy = sc;
+                        FluentMenuItemData sItem = FluentMenuItemData.ActionItem(sc.Name.Trim(), FluentGlyphs.Lightning, async () => await ApplySceneAsync(scCopy));
+                        sItem.SubText = (sc.Targets != null ? sc.Targets.Count : 0).ToString(CultureInfo.InvariantCulture);
+                        slist.Add(sItem);
+                    }
+                    slist.Add(FluentMenuItemData.Separator());
+                }
+                else
+                {
+                    slist.Add(new FluentMenuItemData { Text = L.T("No scenes yet", "Сценариев пока нет"), Enabled = false });
+                }
+                slist.Add(FluentMenuItemData.ActionItem(L.T("Edit scenes...", "Настроить сценарии..."), FluentGlyphs.Settings, OpenScenesEditor));
+                return slist;
+            }));
+
+            // Guest Wi-Fi quick toggle (only shown when router exposes a guest Wi-Fi interface)
+            if (_guestWifi != null && _guestWifi.Available)
+            {
+                bool gOn = _guestWifi.Enabled;
+                string gTitle = L.T("Guest Wi-Fi", "Гостевой Wi-Fi");
+                FluentMenuItemData guestItem = FluentMenuItemData.SubMenu(gTitle, FluentGlyphs.Wifi, () =>
+                {
+                    List<FluentMenuItemData> gl = new List<FluentMenuItemData>();
+                    gl.Add(FluentMenuItemData.ToggleItem(L.T("Turn ON", "Включить"), FluentGlyphs.Wifi, gOn && _guestWifiOffAtUtc == DateTime.MinValue, async () => await SetGuestWifiStateAsync(true, 0)));
+                    gl.Add(FluentMenuItemData.ActionItem(L.T("Turn ON for 1 hour", "Включить на 1 час"), FluentGlyphs.Timer, async () => await SetGuestWifiStateAsync(true, 60)));
+                    gl.Add(FluentMenuItemData.ActionItem(L.T("Turn ON for 2 hours", "Включить на 2 часа"), FluentGlyphs.Timer, async () => await SetGuestWifiStateAsync(true, 120)));
+                    gl.Add(FluentMenuItemData.Separator());
+                    FluentMenuItemData offItem = FluentMenuItemData.ActionItem(L.T("Turn OFF", "Выключить"), FluentGlyphs.Close, async () => await SetGuestWifiStateAsync(false, 0));
+                    offItem.Enabled = gOn;
+                    gl.Add(offItem);
+                    return gl;
+                });
+                guestItem.BadgeText = gOn
+                    ? (_guestWifiOffAtUtc > DateTime.UtcNow
+                        ? Math.Max(1, (int)Math.Ceiling((_guestWifiOffAtUtc - DateTime.UtcNow).TotalMinutes)) + L.T("m", "м")
+                        : "ON")
+                    : "OFF";
+                guestItem.BadgeColor = gOn ? Color.FromArgb(16, 185, 129) : Color.FromArgb(148, 163, 184);
+                items.Add(guestItem);
+            }
+
             items.Add(FluentMenuItemData.SubMenu(L.T("Router", "Роутер"), FluentGlyphs.Globe, () =>
             {
                 List<FluentMenuItemData> rlist = new List<FluentMenuItemData>();
@@ -807,6 +916,13 @@ namespace NetcrazeProfiles
                 rlist.Add(copyIp);
                 rlist.Add(FluentMenuItemData.ActionItem(L.T("Save config now", "Сохранить конфиг сейчас"), FluentGlyphs.Save, async () => await SaveRouterConfigNowAsync()));
                 return rlist;
+            }));
+
+            items.Add(FluentMenuItemData.ToggleItem(L.T("Mini widget (on top)", "Мини-виджет поверх окон"), FluentGlyphs.Pin, _cfg.MiniWidgetEnabled, () =>
+            {
+                _cfg.MiniWidgetEnabled = !_cfg.MiniWidgetEnabled;
+                try { ConfigStore.Save(_cfg); } catch { }
+                SyncMiniWidgetVisibility();
             }));
 
             items.Add(FluentMenuItemData.ToggleItem(L.MenuSaveRouter, FluentGlyphs.Save, _cfg.SaveConfigOnRouter, () =>
@@ -1069,8 +1185,70 @@ namespace NetcrazeProfiles
                 _pingTracker,
                 _sysTracker,
                 _selectedSparkKey,
-                (key) => { _selectedSparkKey = string.IsNullOrEmpty(key) ? SpeedTracker.AllSeriesKey : key; },
-                OpenMonitor);
+                (key) =>
+                {
+                    _selectedSparkKey = string.IsNullOrEmpty(key) ? SpeedTracker.AllSeriesKey : key;
+                    _cfg.SelectedSparkKey = _selectedSparkKey;
+                    try { ConfigStore.Save(_cfg); } catch { }
+                },
+                OpenMonitor,
+                _policyEvents);
+            _flyout.AttachDevices(
+                _cachedHosts,
+                async (mac, nextPolId, nextLabel) =>
+                {
+                    if (_busy || _client == null || _awayMode) return;
+                    _busy = true;
+                    try
+                    {
+                        string eff = await _client.SetHostPolicyAsync(mac, nextPolId, _cfg.SaveConfigOnRouter);
+                        string targetMac = NetworkHelper.NormalizeMac(_cfg.TargetMac);
+                        string devName = mac;
+                        for (int i = 0; i < _cachedHosts.Count; i++)
+                        {
+                            if (string.Equals(_cachedHosts[i].Mac, mac, StringComparison.OrdinalIgnoreCase))
+                            {
+                                _cachedHosts[i].Policy = eff;
+                                devName = _cachedHosts[i].DisplayName;
+                                break;
+                            }
+                        }
+                        if (string.Equals(mac, targetMac, StringComparison.OrdinalIgnoreCase))
+                        {
+                            _currentPolicy = eff;
+                            _autoSwitched = false;
+                            _scheduleSwitched = false;
+                            _tempSwitchUntilUtc = DateTime.MinValue;
+                            _tempSwitchLabel = "";
+                            _policyEvents.Add(DateTime.UtcNow, GetPolicyDisplayName(eff), PolicyStyleHelper.ResolveColor(_cfg, eff).ToArgb());
+                        }
+                        string msg = devName + " → " + GetPolicyDisplayName(eff);
+                        EventLog.Add(LogLevel.Success, msg);
+                        if (_cfg.NotifyOnSwitch)
+                            ShowTip("Netcraze Profiles", msg, ToolTipIcon.Info);
+                    }
+                    catch (Exception ex)
+                    {
+                        if (IsAuthError(ex)) _authPaused = true;
+                        EventLog.Add(LogLevel.Error, ex.Message);
+                        ShowTip(L.ErrTitle, ex.Message, ToolTipIcon.Error);
+                    }
+                    finally
+                    {
+                        _busy = false;
+                        UpdateTrayVisuals();
+                    }
+                },
+                async (mac, name) =>
+                {
+                    HostInfo h = null;
+                    for (int i = 0; i < _cachedHosts.Count; i++)
+                    {
+                        if (string.Equals(_cachedHosts[i].Mac, mac, StringComparison.OrdinalIgnoreCase)) { h = _cachedHosts[i]; break; }
+                    }
+                    if (h == null) h = new HostInfo { Mac = mac, Name = name };
+                    await WakeDeviceAsync(h);
+                });
             _flyout.FormClosed += (s, e) =>
             {
                 _lastFlyoutClosedUtc = DateTime.UtcNow;
@@ -1255,6 +1433,18 @@ namespace NetcrazeProfiles
                 {
                     Task u1 = RefreshStatusAsync(true);
                     Task u2 = RunPingAsync();
+                },
+                _routerPingTracker,
+                _policyEvents,
+                (sec) =>
+                {
+                    _cfg.MonitorWindowSec = sec;
+                    try { ConfigStore.Save(_cfg); } catch { }
+                },
+                (pin) =>
+                {
+                    _cfg.MonitorPinned = pin;
+                    try { ConfigStore.Save(_cfg); } catch { }
                 });
             _monitorForm.FormClosed += (s, e) =>
             {
@@ -1279,7 +1469,7 @@ namespace NetcrazeProfiles
                 _logForm.Activate();
                 return;
             }
-            _logForm = new EventLogForm();
+            _logForm = new EventLogForm(BuildDiagnosticReportText);
             _logForm.FormClosed += (s, e) => { _logForm = null; };
             _logForm.Show();
         }
@@ -1294,7 +1484,7 @@ namespace NetcrazeProfiles
             if (!string.IsNullOrEmpty(res.Error))
             {
                 EventLog.Add(LogLevel.Warning, L.T("Update check failed: ", "Ошибка проверки обновлений: ") + res.Error);
-                if (manual) MessageBox.Show(res.Error, "Netcraze Profiles", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                if (manual) FluentMessageBox.Show(res.Error, "Netcraze Profiles", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
 
@@ -1316,7 +1506,7 @@ namespace NetcrazeProfiles
                         body += L.T(
                             "\n\nDownload and install automatically now?\nYes — download, verify SHA-256 & restart\nNo — open GitHub release page\nCancel — later",
                             "\n\nСкачать и установить обновление автоматически?\n«Да» — скачать, проверить SHA-256 и перезапустить\n«Нет» — открыть страницу релиза на GitHub\n«Отмена» — позже");
-                        DialogResult dr = MessageBox.Show(
+                        DialogResult dr = FluentMessageBox.Show(
                             body,
                             "Netcraze Profiles",
                             MessageBoxButtons.YesNoCancel,
@@ -1332,7 +1522,7 @@ namespace NetcrazeProfiles
                     }
                     else
                     {
-                        DialogResult dr = MessageBox.Show(
+                        DialogResult dr = FluentMessageBox.Show(
                             body + L.T("\n\nOpen download page on GitHub?", "\n\nОткрыть страницу скачивания на GitHub?"),
                             "Netcraze Profiles",
                             MessageBoxButtons.YesNo,
@@ -1360,7 +1550,7 @@ namespace NetcrazeProfiles
                         "You are running the latest version (v" + res.CurrentVersion + ").",
                         "Установлена актуальная версия (v" + res.CurrentVersion + ").");
                     EventLog.Add(LogLevel.Info, msg);
-                    MessageBox.Show(msg, "Netcraze Profiles", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    FluentMessageBox.Show(msg, "Netcraze Profiles", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 }
             }
         }
@@ -1381,7 +1571,7 @@ namespace NetcrazeProfiles
                 if (!string.IsNullOrEmpty(err))
                 {
                     EventLog.Add(LogLevel.Error, L.T("Update failed: ", "Ошибка обновления: ") + err);
-                    DialogResult dr = MessageBox.Show(
+                    DialogResult dr = FluentMessageBox.Show(
                         L.T("Could not install update automatically:\n", "Не удалось автоматически установить обновление:\n") + err +
                         L.T("\n\nOpen download page on GitHub?", "\n\nОткрыть страницу скачивания на GitHub?"),
                         "Netcraze Profiles",
@@ -1559,6 +1749,16 @@ namespace NetcrazeProfiles
             }
 
             if (!IsConfigured() || _busy || _authPaused) return;
+
+            if (_guestWifiOffAtUtc != DateTime.MinValue && DateTime.UtcNow >= _guestWifiOffAtUtc)
+            {
+                _guestWifiOffAtUtc = DateTime.MinValue;
+                if (_guestWifi != null && _guestWifi.Available && _guestWifi.Enabled)
+                {
+                    await SetGuestWifiStateAsync(false, 0);
+                    return;
+                }
+            }
 
             if (_tempSwitchUntilUtc != DateTime.MinValue && DateTime.UtcNow >= _tempSwitchUntilUtc)
             {
@@ -1775,6 +1975,17 @@ namespace NetcrazeProfiles
                 }
                 catch { }
 
+                if ((DateTime.UtcNow - _lastGuestWifiPollUtc).TotalSeconds >= 30 || !_guestWifi.Available && _lastGuestWifiPollUtc == DateTime.MinValue)
+                {
+                    _lastGuestWifiPollUtc = DateTime.UtcNow;
+                    try
+                    {
+                        GuestWifiState gw = await _client.GetGuestWifiStateAsync();
+                        if (gw != null) _guestWifi = gw;
+                    }
+                    catch { }
+                }
+
                 string targetMac = NetworkHelper.NormalizeMac(_cfg.TargetMac);
                 _currentPolicy = "";
                 foreach (HostInfo h in _cachedHosts)
@@ -1858,6 +2069,9 @@ namespace NetcrazeProfiles
                 _currentPolicy = effective;
                 _statusOk = true;
                 _lastRouterRefresh = DateTime.UtcNow;
+                string evLabel = GetPolicyDisplayName(effective);
+                Color evColor = PolicyStyleHelper.ResolveColor(_cfg, effective);
+                _policyEvents.Add(DateTime.UtcNow, evLabel, evColor.ToArgb());
                 EventLog.Add(LogLevel.Success, message);
                 if (_cfg.NotifyOnSwitch)
                 {
@@ -1966,6 +2180,180 @@ namespace NetcrazeProfiles
                     : (_failoverActive ? " [!]" : "");
                 _tray.Text = TrimTooltip("Netcraze Profiles: " + polLabel + extra + " (" + dev + ")");
             }
+            PushMiniWidgetData();
+        }
+
+        private void SyncMiniWidgetVisibility()
+        {
+            if (_cfg.MiniWidgetEnabled)
+            {
+                if (_miniWidget == null || _miniWidget.IsDisposed)
+                {
+                    _miniWidget = new MiniWidgetForm(
+                        _cfg,
+                        async () => { await ManualToggleTargetAsync(); },
+                        OpenMonitor,
+                        ShowFlyout,
+                        () =>
+                        {
+                            _cfg.MiniWidgetEnabled = false;
+                            try { ConfigStore.Save(_cfg); } catch { }
+                            SyncMiniWidgetVisibility();
+                        },
+                        (x, y) =>
+                        {
+                            _cfg.MiniWidgetX = x;
+                            _cfg.MiniWidgetY = y;
+                            try { ConfigStore.Save(_cfg); } catch { }
+                        });
+                    _miniWidget.FormClosed += (s, e) => { _miniWidget = null; };
+                    _miniWidget.Show();
+                }
+                PushMiniWidgetData();
+            }
+            else if (_miniWidget != null && !_miniWidget.IsDisposed)
+            {
+                try { _miniWidget.Close(); } catch { }
+                _miniWidget = null;
+            }
+        }
+
+        private void PushMiniWidgetData()
+        {
+            if (_miniWidget == null || _miniWidget.IsDisposed) return;
+            try
+            {
+                string polLabel = GetPolicyDisplayName(_currentPolicy);
+                Color polCol = _statusOk ? PolicyStyleHelper.ResolveColor(_cfg, _currentPolicy) : Color.FromArgb(120, 130, 145);
+                string badge = _statusOk ? PolicyStyleHelper.ResolveBadge(_cfg, _currentPolicy, polLabel) : "?";
+                if (_autoSwitched && _statusOk) { polCol = Color.FromArgb(245, 158, 11); badge = "A"; }
+                _miniWidget.UpdateData(
+                    _currentPolicy,
+                    polLabel,
+                    polCol,
+                    badge,
+                    _pingMs,
+                    _speedTracker.RxRate,
+                    _speedTracker.TxRate,
+                    _statusOk,
+                    _awayMode);
+            }
+            catch { }
+        }
+
+        private void OpenScenesEditor()
+        {
+            using (ScenesForm dlg = new ScenesForm(_cfg.Scenes, _cachedHosts, _cachedPolicies))
+            {
+                if (dlg.ShowDialog() == DialogResult.OK && dlg.ResultScenes != null)
+                {
+                    _cfg.Scenes = dlg.ResultScenes;
+                    try { ConfigStore.Save(_cfg); } catch { }
+                    EventLog.Add(LogLevel.Info, L.T("Scenes saved (" + _cfg.Scenes.Count + ").", "Сценарии сохранены (" + _cfg.Scenes.Count + ")."));
+                }
+            }
+        }
+
+        private async Task ApplySceneAsync(SceneRule scene)
+        {
+            if (scene == null || scene.Targets == null || scene.Targets.Count == 0 || !IsConfigured() || _client == null || _awayMode || _busy)
+                return;
+            _busy = true;
+            int ok = 0;
+            int fail = 0;
+            string targetMac = NetworkHelper.NormalizeMac(_cfg.TargetMac);
+            try
+            {
+                for (int i = 0; i < scene.Targets.Count; i++)
+                {
+                    SceneDeviceTarget t = scene.Targets[i];
+                    if (t == null || string.IsNullOrWhiteSpace(t.Mac)) continue;
+                    try
+                    {
+                        string eff = await _client.SetHostPolicyAsync(t.Mac, t.Policy ?? "", false);
+                        ok++;
+                        for (int j = 0; j < _cachedHosts.Count; j++)
+                        {
+                            if (string.Equals(_cachedHosts[j].Mac, t.Mac, StringComparison.OrdinalIgnoreCase))
+                            {
+                                _cachedHosts[j].Policy = eff;
+                                break;
+                            }
+                        }
+                        if (string.Equals(NetworkHelper.NormalizeMac(t.Mac), targetMac, StringComparison.OrdinalIgnoreCase))
+                        {
+                            _currentPolicy = eff;
+                            _autoSwitched = false;
+                            _scheduleSwitched = false;
+                            _tempSwitchUntilUtc = DateTime.MinValue;
+                            _tempSwitchLabel = "";
+                            _policyEvents.Add(DateTime.UtcNow, scene.Name + ": " + GetPolicyDisplayName(eff), PolicyStyleHelper.ResolveColor(_cfg, eff).ToArgb());
+                        }
+                    }
+                    catch
+                    {
+                        fail++;
+                    }
+                }
+                if (ok > 0 && _cfg.SaveConfigOnRouter)
+                {
+                    try { await _client.SaveConfigurationAsync(); } catch { }
+                }
+                string msg = L.T(
+                    "Scene \"" + scene.Name + "\": " + ok + " switched" + (fail > 0 ? ", " + fail + " failed" : ""),
+                    "Сценарий «" + scene.Name + "»: переключено " + ok + (fail > 0 ? ", ошибок " + fail : ""));
+                EventLog.Add(fail == 0 ? LogLevel.Success : LogLevel.Warning, msg);
+                ShowTip("Netcraze Profiles", msg, fail == 0 ? ToolTipIcon.Info : ToolTipIcon.Warning);
+            }
+            finally
+            {
+                _busy = false;
+                UpdateTrayVisuals();
+            }
+        }
+
+        private async Task SetGuestWifiStateAsync(bool enabled, int autoOffMinutes)
+        {
+            if (_guestWifi == null || !_guestWifi.Available || _client == null || _awayMode || _busy) return;
+            _busy = true;
+            try
+            {
+                await _client.SetGuestWifiAsync(_guestWifi.InterfaceId, enabled, _cfg.SaveConfigOnRouter);
+                _guestWifi.Enabled = enabled;
+                _guestWifiOffAtUtc = (enabled && autoOffMinutes > 0) ? DateTime.UtcNow.AddMinutes(autoOffMinutes) : DateTime.MinValue;
+                string msg = enabled
+                    ? (autoOffMinutes > 0
+                        ? L.T("Guest Wi-Fi ON (" + autoOffMinutes + " min timer)", "Гостевой Wi-Fi включён (таймер " + autoOffMinutes + " мин)")
+                        : L.T("Guest Wi-Fi ON", "Гостевой Wi-Fi включён"))
+                    : L.T("Guest Wi-Fi OFF", "Гостевой Wi-Fi выключен");
+                EventLog.Add(LogLevel.Success, msg);
+                ShowTip("Netcraze Profiles", msg, ToolTipIcon.Info);
+            }
+            catch (Exception ex)
+            {
+                EventLog.Add(LogLevel.Error, L.T("Guest Wi-Fi error: ", "Ошибка гостевого Wi-Fi: ") + ex.Message);
+                ShowTip(L.ErrTitle, ex.Message, ToolTipIcon.Warning);
+            }
+            finally
+            {
+                _busy = false;
+            }
+        }
+
+        private string BuildDiagnosticReportText()
+        {
+            return DiagnosticReport.Build(
+                _cfg,
+                _sysTracker,
+                _pingTracker,
+                _routerPingTracker,
+                _cachedWans,
+                _cachedPolicies,
+                _guestWifi,
+                _statusOk,
+                _authPaused,
+                _awayMode,
+                _failoverActive);
         }
 
         private static string TrimTooltip(string s)
@@ -2017,6 +2405,7 @@ namespace NetcrazeProfiles
                     _lastPingUtc = DateTime.MinValue;
                     RegisterConfiguredHotkey(true);
                     RebuildClient();
+                    SyncMiniWidgetVisibility();
                     if (CheckHomeNetworkState(true))
                     {
                         if (!_authPaused && (authChanged || AuthGuard.GetRemainingLockout(_cfg.RouterUrl) == TimeSpan.Zero))
@@ -2033,12 +2422,27 @@ namespace NetcrazeProfiles
             }
         }
 
+        private void OnSystemThemeChanged(object sender, Microsoft.Win32.UserPreferenceChangedEventArgs e)
+        {
+            if (e.Category != Microsoft.Win32.UserPreferenceCategory.General &&
+                e.Category != Microsoft.Win32.UserPreferenceCategory.Color) return;
+            try
+            {
+                if (_miniWidget != null && !_miniWidget.IsDisposed) _miniWidget.RefreshTheme();
+                if (_monitorForm != null && !_monitorForm.IsDisposed) _monitorForm.RefreshTheme();
+                UpdateTrayVisuals();
+            }
+            catch { }
+        }
+
         protected override void ExitThreadCore()
         {
+            try { Microsoft.Win32.SystemEvents.UserPreferenceChanged -= OnSystemThemeChanged; } catch { }
             _hotkey.Dispose();
             _timer.Stop();
             _timer.Dispose();
             CloseFluentMenu();
+            if (_miniWidget != null && !_miniWidget.IsDisposed) _miniWidget.Close();
             if (_flyout != null && !_flyout.IsDisposed) _flyout.Close();
             if (_monitorForm != null && !_monitorForm.IsDisposed) _monitorForm.Close();
             if (_logForm != null && !_logForm.IsDisposed) _logForm.Close();
@@ -2065,7 +2469,7 @@ namespace NetcrazeProfiles
                 {
                     AppConfig cfg = ConfigStore.Load();
                     L.SetLanguage(cfg.Language);
-                    MessageBox.Show(L.AlreadyRunning, "Netcraze Profiles", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    FluentMessageBox.Show(L.AlreadyRunning, "Netcraze Profiles", MessageBoxButtons.OK, MessageBoxIcon.Information);
                     return;
                 }
                 Application.EnableVisualStyles();

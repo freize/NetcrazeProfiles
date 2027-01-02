@@ -42,6 +42,10 @@ namespace NetcrazeProfiles
         private ModernToggleSwitch _chkHomeOnly;
         private ModernToggleSwitch _chkFailover;
         private ModernSelect _cmbFailoverPolicy;
+        private ModernToggleSwitch _chkMiniWidget;
+        private ModernNumberBox _numHighPing;
+        private ModernButton _btnCheckNow;
+        private Label _lblVersion;
         private TextBox _txtProcesses;
         private TextBox _txtHotkey;
         private ModernButton _btnClearHotkey;
@@ -536,7 +540,7 @@ namespace NetcrazeProfiles
                 Left = padX,
                 Top = y,
                 Width = cardW,
-                Height = 122,
+                Height = 192,
                 CornerRadius = 9
             };
             int col1W = 304;
@@ -628,6 +632,57 @@ namespace NetcrazeProfiles
                 MinDropDownWidth = 250
             };
             cardSys.Controls.Add(_cmbFailoverPolicy);
+            cardSys.AddDivider(120);
+
+            cy = 128;
+            Label lblHighPing = MakeLabel(L.T("High ping alert (ms, 0=off):", "Тревога пинга (мс, 0=выкл):"), cPad, cy + 4, 206);
+            cardSys.Controls.Add(lblHighPing);
+            _numHighPing = new ModernNumberBox(_palette)
+            {
+                Left = cPad + 210,
+                Top = cy,
+                Width = 94,
+                Height = rowH,
+                Minimum = 0,
+                Maximum = 2000
+            };
+            cardSys.Controls.Add(_numHighPing);
+
+            _chkMiniWidget = new ModernToggleSwitch(_palette)
+            {
+                Text = L.T("Mini PiP widget (always on top)", "Мини-виджет поверх окон"),
+                Left = col2X,
+                Top = cy + 2,
+                Width = col2W,
+                Height = 22
+            };
+            cardSys.Controls.Add(_chkMiniWidget);
+
+            cy = 160;
+            _lblVersion = new Label
+            {
+                Text = L.T("Version: v", "Версия: v") + UpdateChecker.GetCurrentVersionText(),
+                Left = cPad,
+                Top = cy + 4,
+                Width = col1W,
+                Height = 18,
+                ForeColor = _palette.MutedText,
+                BackColor = Color.Transparent
+            };
+            cardSys.Controls.Add(_lblVersion);
+
+            _btnCheckNow = new ModernButton(_palette, false)
+            {
+                IconGlyph = FluentGlyphs.Sync,
+                Text = L.T("Check updates", "Проверить обновления"),
+                Left = col2X,
+                Top = cy - 1,
+                Width = Math.Min(col2W, 214),
+                Height = 26
+            };
+            _btnCheckNow.Click += async (s, e) => await OnCheckUpdatesClickAsync();
+            cardSys.Controls.Add(_btnCheckNow);
+
             Controls.Add(cardSys);
             y += cardSys.Height + 7;
 
@@ -988,6 +1043,8 @@ namespace NetcrazeProfiles
             _chkWanAlerts.Checked = _cfg.NotifyWanChanges;
             _chkHomeOnly.Checked = _cfg.HomeNetworkOnly;
             _chkFailover.Checked = _cfg.FailoverEnabled;
+            if (_chkMiniWidget != null) _chkMiniWidget.Checked = _cfg.MiniWidgetEnabled;
+            if (_numHighPing != null) _numHighPing.Value = Math.Max(0, Math.Min(2000, _cfg.HighPingAlertMs));
 
             PopulateSelectors();
 
@@ -1069,6 +1126,8 @@ namespace NetcrazeProfiles
             _cfg.HotkeyCycleAll = _chkCycleAll.Checked;
             _cfg.NotifyWanChanges = _chkWanAlerts.Checked;
             _cfg.FailoverEnabled = _chkFailover.Checked;
+            if (_chkMiniWidget != null) _cfg.MiniWidgetEnabled = _chkMiniWidget.Checked;
+            if (_numHighPing != null) _cfg.HighPingAlertMs = (int)_numHighPing.Value;
             _cfg.HomeNetworkOnly = _chkHomeOnly.Checked;
             if (_cfg.HomeNetworkOnly && string.IsNullOrWhiteSpace(_cfg.HomeGatewayIp))
             {
@@ -1099,7 +1158,7 @@ namespace NetcrazeProfiles
                     ApplyUiValuesToConfig();
                     ProfileIo.ExportToFile(sfd.FileName, _cfg);
                     EventLog.Add(LogLevel.Success, L.T("Settings exported (secrets excluded).", "Настройки экспортированы (без секретов)."));
-                    MessageBox.Show(
+                    FluentMessageBox.Show(this,
                         L.T("Settings exported successfully.\nTokens and passwords were NOT included.",
                             "Настройки успешно экспортированы.\nТокены и пароли НЕ включены в файл."),
                         "Netcraze Profiles",
@@ -1108,7 +1167,7 @@ namespace NetcrazeProfiles
                 }
                 catch (Exception ex)
                 {
-                    MessageBox.Show(ex.Message, "Netcraze Profiles", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    FluentMessageBox.Show(this, ex.Message, "Netcraze Profiles", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 }
             }
         }
@@ -1127,7 +1186,7 @@ namespace NetcrazeProfiles
                     CopyListsFromConfig();
                     LoadFromConfig();
                     EventLog.Add(LogLevel.Success, L.T("Settings imported from file.", "Настройки импортированы из файла."));
-                    MessageBox.Show(
+                    FluentMessageBox.Show(this,
                         L.T("Settings imported. Click Save to apply changes.",
                             "Настройки импортированы. Нажмите «Сохранить», чтобы применить."),
                         "Netcraze Profiles",
@@ -1136,7 +1195,7 @@ namespace NetcrazeProfiles
                 }
                 catch (Exception ex)
                 {
-                    MessageBox.Show(ex.Message, "Netcraze Profiles", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    FluentMessageBox.Show(this, ex.Message, "Netcraze Profiles", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 }
             }
         }
@@ -1154,7 +1213,7 @@ namespace NetcrazeProfiles
                 {
                     UpdateCooldownUi();
                     if (showPromptDialog)
-                        MessageBox.Show(probe.Message, "Netcraze Profiles", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                        FluentMessageBox.Show(this, probe.Message, "Netcraze Profiles", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                     return probe;
                 }
 
@@ -1179,7 +1238,7 @@ namespace NetcrazeProfiles
                                   "Введите токен доступа (X-NDMA-TKN) и нажмите «Загрузить с роутера».\n(Управление → Пользователи и доступ → Токены доступа)")
                             : L.T("Enter your router login and password and click \"Load from router\".",
                                   "Введите логин и пароль роутера и нажмите «Загрузить с роутера».");
-                        MessageBox.Show(probe.Message + "\n\n" + prompt, "Netcraze Profiles", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                        FluentMessageBox.Show(this, probe.Message + "\n\n" + prompt, "Netcraze Profiles", MessageBoxButtons.OK, MessageBoxIcon.Information);
                     }
                     return probe;
                 }
@@ -1192,7 +1251,7 @@ namespace NetcrazeProfiles
                     : L.T("Not detected", "Не определена");
                 UpdateCooldownUi();
                 if (showPromptDialog && !string.IsNullOrEmpty(probe.Message))
-                    MessageBox.Show(probe.Message, "Netcraze Profiles", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    FluentMessageBox.Show(this, probe.Message, "Netcraze Profiles", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return probe;
             }
             finally
@@ -1208,7 +1267,7 @@ namespace NetcrazeProfiles
             if (!AuthGuard.IsValidRouterUrl(url, out urlErr))
             {
                 if (showErrorDialog)
-                    MessageBox.Show(urlErr, "Netcraze Profiles", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    FluentMessageBox.Show(this, urlErr, "Netcraze Profiles", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
 
@@ -1218,7 +1277,7 @@ namespace NetcrazeProfiles
                 if (showErrorDialog)
                 {
                     TimeSpan rem = AuthGuard.GetRemainingLockout(url);
-                    MessageBox.Show(
+                    FluentMessageBox.Show(this,
                         L.T("Anti-ban pause active (" + AuthGuard.FormatRemaining(rem) + " left) to avoid router IP ban.",
                             "Активна пауза защиты от бана (осталось " + AuthGuard.FormatRemaining(rem) + "), чтобы роутер не забанил IP."),
                         "Netcraze Profiles", MessageBoxButtons.OK, MessageBoxIcon.Warning);
@@ -1244,7 +1303,7 @@ namespace NetcrazeProfiles
                     string ask = IsTokenModeSelected()
                         ? L.T("Enter your Access Token (X-NDMA-TKN).", "Введите токен доступа (X-NDMA-TKN).")
                         : L.T("Enter your router login and password.", "Введите логин и пароль роутера.");
-                    MessageBox.Show(ask, "Netcraze Profiles", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    FluentMessageBox.Show(this, ask, "Netcraze Profiles", MessageBoxButtons.OK, MessageBoxIcon.Information);
                     if (IsTokenModeSelected()) _txtToken.Focus();
                     else if (string.IsNullOrWhiteSpace(_txtLogin.Text)) _txtLogin.Focus();
                     else _txtPassword.Focus();
@@ -1257,7 +1316,7 @@ namespace NetcrazeProfiles
                 UpdateTransportWarningUi();
                 if (showErrorDialog)
                 {
-                    MessageBox.Show(
+                    FluentMessageBox.Show(this,
                         L.T("Access Token (X-NDMA-TKN) is allowed ONLY over HTTPS (e.g. https://192.168.1.1:8443) or 127.0.0.1:79.\nRequest was NOT sent.",
                             "Токен доступа (X-NDMA-TKN) разрешён ТОЛЬКО по HTTPS (например, https://192.168.1.1:8443) или 127.0.0.1:79.\nЗапрос НЕ отправлен."),
                         "Netcraze Profiles", MessageBoxButtons.OK, MessageBoxIcon.Warning);
@@ -1306,7 +1365,7 @@ namespace NetcrazeProfiles
                 UpdateCooldownUi();
                 if (showErrorDialog)
                 {
-                    MessageBox.Show(agx.Message, "Netcraze Profiles", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    FluentMessageBox.Show(this, agx.Message, "Netcraze Profiles", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 }
             }
             catch (Exception ex)
@@ -1316,7 +1375,7 @@ namespace NetcrazeProfiles
                 UpdateCooldownUi();
                 if (showErrorDialog)
                 {
-                    MessageBox.Show(ex.Message, "Netcraze Profiles", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    FluentMessageBox.Show(this, ex.Message, "Netcraze Profiles", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 }
             }
             finally
@@ -1332,7 +1391,7 @@ namespace NetcrazeProfiles
             string url = _txtUrl.Text.Trim();
             if (IsTokenModeSelected() && !string.IsNullOrWhiteSpace(_txtToken.Text) && !AuthGuard.IsTokenTransportSafe(url))
             {
-                MessageBox.Show(
+                FluentMessageBox.Show(this,
                     L.T("Access Token (X-NDMA-TKN) requires HTTPS (e.g. https://192.168.1.1:8443) or 127.0.0.1:79.\nUpdate Router URL before saving.",
                         "Токен доступа (X-NDMA-TKN) требует HTTPS (например, https://192.168.1.1:8443) или 127.0.0.1:79.\nИсправьте URL роутера перед сохранением."),
                     "Netcraze Profiles", MessageBoxButtons.OK, MessageBoxIcon.Warning);
@@ -1346,6 +1405,47 @@ namespace NetcrazeProfiles
             EventLog.Add(LogLevel.Info, logMsg);
             DialogResult = DialogResult.OK;
             Close();
+        }
+        private async Task OnCheckUpdatesClickAsync()
+        {
+            if (_btnCheckNow == null) return;
+            _btnCheckNow.Enabled = false;
+            string origText = _btnCheckNow.Text;
+            _btnCheckNow.Text = L.T("Checking...", "Проверка...");
+            try
+            {
+                UpdateCheckResult res = await UpdateChecker.CheckAsync();
+                if (!string.IsNullOrEmpty(res.Error))
+                {
+                    FluentMessageBox.Show(this, res.Error, "Netcraze Profiles", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return;
+                }
+                if (res.HasUpdate)
+                {
+                    string msg = L.T(
+                        "New version available: v" + res.LatestVersion + " (current: v" + res.CurrentVersion + ").\n\nOpen GitHub release page?",
+                        "Доступна новая версия: v" + res.LatestVersion + " (текущая: v" + res.CurrentVersion + ").\n\nОткрыть страницу релиза на GitHub?");
+                    if (FluentMessageBox.Show(this, msg, "Netcraze Profiles", MessageBoxButtons.YesNo, MessageBoxIcon.Information) == DialogResult.Yes)
+                    {
+                        try { System.Diagnostics.Process.Start(res.ReleaseUrl); } catch { }
+                    }
+                }
+                else
+                {
+                    FluentMessageBox.Show(this,
+                        L.T("You are running the latest version (v" + res.CurrentVersion + ").",
+                            "Установлена актуальная версия (v" + res.CurrentVersion + ")."),
+                        "Netcraze Profiles", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                }
+            }
+            finally
+            {
+                if (!IsDisposed && _btnCheckNow != null)
+                {
+                    _btnCheckNow.Text = origText;
+                    _btnCheckNow.Enabled = true;
+                }
+            }
         }
     }
 

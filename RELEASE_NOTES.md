@@ -1,29 +1,41 @@
-## Что нового
+## Что нового в v1.5.0
 
-- **Автообновление с GitHub Releases**
-  - Загрузка новой версии напрямую из GitHub Releases с проверкой контрольной суммы **SHA-256**, размера и заголовка исполняемого файла.
-  - Безопасная замена и перезапуск (с резервной копией `.bak`) для portable-версии и установки в `%LOCALAPPDATA%`; для папок только для чтения автоматически используется установщик `NetcrazeProfiles-Setup.exe`.
-  - Ограничение загрузок и редиректов доверенными HTTPS-хостами (`github.com` / `*.githubusercontent.com`).
-  - Быстрый пункт **«Установить обновление vX.Y.Z»** в меню трея после фоновой проверки и диалог выбора при ручной проверке.
-- **Исправлена центровка иконок в трее и окне**
-  - Исправлен сдвиг буквы `X` (и других символов бейджей) влево на 1.5 px из-за метрик GDI+ `DrawString`.
-  - Все монохромные иконки трея, статусные иконки и бейджи политик теперь центрируются математически точно по реальному контуру глифа.
-- **Целостность и происхождение сборок**
-  - К каждому релизу автоматически публикуются **SHA-256** контрольные суммы и бесплатная криптографическая аттестация сборки **GitHub Artifact Attestations (SLSA Build Provenance)**.
-  - Подготовлена конфигурация CI для бесплатной Authenticode-подписи через **SignPath Foundation**, добавлены `LICENSE` (MIT) и раздел политики подписи кода и приватности.
+- **Живой мониторинг 2.0**
+  - Интерактивное перекрестие и всплывающие подсказки при наведении мыши на графики во flyout и окне мониторинга.
+  - Вертикальные маркеры переключения политик прямо на графиках скорости, пинга и CPU/RAM.
+  - Расчёт джиттера (`jitter`), процента потерь пакетов и параллельный пинг шлюза роутера (vs интернет).
+  - Кнопка закрепления окна мониторинга поверх остальных (`Always on Top`), уведомление о высоком пинге (не чаще раза в 3 мин) и сохранение выбранного графика/диапазона.
+- **Интерфейс 2.0 и нативный Fluent-стиль везде**
+  - Встроенная панель **«Устройства и WoL»** прямо во flyout: закреплённые и онлайн-устройства, кликабельный чип политики и кнопка Wake-on-LAN.
+  - Плавная анимация появления flyout.
+  - Все всплывающие диалоги переведены со стандартного `MessageBox` на стилизованный **`FluentMessageBox`** (с тёмной/светлой темой Windows, акцентным цветом, иконками, прокруткой и DPI-масштабированием).
+  - Живое обновление темы оформления (тёмная ↔ светлая Windows) для открытых окон мониторинга, мини-виджета и иконки трея без перезапуска.
+  - В настройках добавлены порог тревоги пинга, переключатель мини-виджета, отображение текущей версии и кнопка **«Проверить обновления»**.
+  - Исправлены баги масштабирования на 125–150% DPI в кнопках с иконками, числовых полях (`- / +`) и редактируемых выпадающих списках.
+- **Новые возможности (без опасных кнопок перезагрузки роутера)**
+  - **Мини-виджет поверх всех окон** (`MiniWidgetForm`): компактная перетаскиваемая Acrylic-пилюля с бейджем политики (переключение в 1 клик), пингом, скоростью `↓ / ↑` и фирменным контекстным меню.
+  - **Сценарии** (`ScenesForm`): применение политик сразу к нескольким устройствам одним кликом из меню трея.
+  - **Гостевой Wi-Fi**: быстрое включение/выключение и таймеры (1 час / 2 часа) прямо из трея (показывается, только если роутер поддерживает гостевой интерфейс).
+  - **Диагностический отчёт без секретов**: кнопка **«Копировать отчёт»** в журнале событий — маскирует IP (`198.51.x.x`), очищает URL и вырезает токены/пароли.
 
 ---
 
-## What's New
+## What's New in v1.5.0
 
-- **In-app GitHub Releases auto-updater**
-  - Downloads updates directly from GitHub Releases with **SHA-256** checksum, size, and PE (`MZ`) header verification.
-  - Safe self-replacement and restart (keeping a `.bak` rollback copy) for portable and per-user installs; automatically falls back to `NetcrazeProfiles-Setup.exe` when the app directory is read-only.
-  - Enforces HTTPS allowlist (`github.com` / `*.githubusercontent.com`) across downloads and redirects.
-  - Adds a highlighted **Install update vX.Y.Z** action in the tray menu after background checks and a direct install prompt on manual checks.
-- **Centered tray & policy badge icons**
-  - Fixed the `X` glyph (and other badge characters) appearing shifted 1.5 px left due to GDI+ `DrawString` advance-box alignment.
-  - Tray icons, status icons, and flyout policy emblems now center using exact glyph path bounds.
-- **Build provenance & signing readiness**
-  - Releases now include **SHA-256** checksums and free cryptographic **GitHub Artifact Attestations (SLSA Build Provenance)**.
-  - Pre-wired GitHub Actions workflow for free open-source Authenticode signing via **SignPath Foundation**, plus `LICENSE` (MIT) and Code Signing & Privacy policy documentation.
+- **Live Monitoring 2.0**
+  - Interactive hover crosshair and tooltips on charts in both the flyout and Monitor dashboard.
+  - Vertical policy-switch markers directly on WAN speed, ping, and CPU/RAM charts.
+  - Jitter, packet loss %, and parallel router-gateway vs internet ping readouts.
+  - Always-on-top **Pin** button on the Monitor window, rate-limited high-ping alerts, and persisted chart/range/pin selection.
+- **UI 2.0 & Consistent Fluent Popups**
+  - Built-in **Devices & WoL** drill-in panel right inside the flyout with inline policy switching and Wake-on-LAN buttons.
+  - Smooth fade-in animation for the flyout.
+  - Replaced all stock Windows `MessageBox` dialogs with themed **`FluentMessageBox`** dialogs (dark/light Windows theme, accent color, badges, scrollable text, DPI scaling).
+  - Live Windows light/dark theme switching updates the tray icon, mini widget, and Monitor window immediately without restarting.
+  - Settings now includes high-ping alert threshold, mini widget toggle, current version label, and a **Check updates** button.
+  - Fixed high-DPI (125–150%) clipping/overlap bugs in icon buttons, numeric steppers (`- / +`), and editable combo boxes.
+- **Power-User Features (No Router Reboot Button)**
+  - **Always-on-top Mini PiP Widget** (`MiniWidgetForm`): draggable Acrylic pill with clickable policy badge, live ping, `↓ / ↑` speed, and themed context menu.
+  - **Multi-device Scenes** (`ScenesForm`): apply policy presets across multiple devices in one click from the tray menu.
+  - **Guest Wi-Fi Quick Toggle**: turn on/off or set a 1h/2h timer from the tray menu (shown only when the router exposes a guest Wi-Fi interface).
+  - **Sanitized Diagnostic Report**: **Copy report** button in the Event Log that masks IPs (`198.51.x.x`), strips URL credentials/paths, and redacts tokens/passwords.

@@ -563,19 +563,26 @@ namespace NetcrazeProfiles
 
             if (!string.IsNullOrEmpty(IconGlyph) && ThemeHelper.HasIconFont)
             {
-                using (Font icf = ThemeHelper.MakeIconFont(9.5f))
+                float scale = FluentNative.GetDpiScale(IsHandleCreated ? Handle : IntPtr.Zero);
+                using (Font icf = ThemeHelper.MakeIconFont(9.0f))
                 {
                     if (string.IsNullOrEmpty(Text))
                     {
-                        TextRenderer.DrawText(g, IconGlyph, icf, ClientRectangle, textColor, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+                        TextRenderer.DrawText(g, IconGlyph, icf, ClientRectangle, textColor, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding);
                     }
                     else
                     {
-                        Size textSz = TextRenderer.MeasureText(Text, Font, ClientRectangle.Size, TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
-                        int totalW = 16 + 5 + textSz.Width;
-                        int startX = Math.Max(6, (Width - totalW) / 2);
-                        TextRenderer.DrawText(g, IconGlyph, icf, new Rectangle(startX, 0, 16, Height), textColor, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
-                        TextRenderer.DrawText(g, Text, Font, new Rectangle(startX + 20, 0, Math.Max(10, Width - startX - 24), Height), textColor, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
+                        Size iconSz = TextRenderer.MeasureText(g, IconGlyph, icf, new Size(100, Height), TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding);
+                        Size textSz = TextRenderer.MeasureText(g, Text, Font, new Size(Math.Max(10, Width), Height), TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding);
+                        int iconW = Math.Max(iconSz.Width + 2, (int)Math.Round(16 * scale));
+                        int gap = Math.Max(5, (int)Math.Round(6 * scale));
+                        int padX = Math.Max(8, (int)Math.Round(8 * scale));
+                        int totalW = iconW + gap + textSz.Width;
+                        int maxAvail = Math.Max(10, Width - padX * 2);
+                        int startX = totalW <= maxAvail ? (Width - totalW) / 2 : padX;
+                        int textW = Math.Max(8, Width - padX - (startX + iconW + gap));
+                        TextRenderer.DrawText(g, IconGlyph, icf, new Rectangle(startX, 0, iconW, Height), textColor, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding);
+                        TextRenderer.DrawText(g, Text, Font, new Rectangle(startX + iconW + gap, 0, textW, Height), textColor, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding);
                     }
                 }
             }
@@ -594,7 +601,10 @@ namespace NetcrazeProfiles
 
     public class ModernSelect : Control
     {
-        private const int ChevronWidth = 30;
+        private int ChevronWidth
+        {
+            get { return Math.Max(26, (int)Math.Round(28 * FluentNative.GetDpiScale(IsHandleCreated ? Handle : IntPtr.Zero))); }
+        }
 
         private readonly ThemePalette _p;
         private readonly bool _editable;
@@ -741,11 +751,20 @@ namespace NetcrazeProfiles
             LayoutEdit();
         }
 
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            LayoutEdit();
+        }
+
         private void LayoutEdit()
         {
             if (_edit == null) return;
-            _edit.Left = 9;
-            _edit.Width = Math.Max(20, Width - ChevronWidth - 12);
+            int cw = ChevronWidth;
+            float s = FluentNative.GetDpiScale(IsHandleCreated ? Handle : IntPtr.Zero);
+            int padL = Math.Max(8, (int)Math.Round(9 * s));
+            _edit.Left = padL;
+            _edit.Width = Math.Max(20, Width - cw - padL - Math.Max(3, (int)Math.Round(4 * s)));
             _edit.Top = Math.Max(2, (Height - _edit.PreferredHeight) / 2);
         }
 
@@ -995,7 +1014,10 @@ namespace NetcrazeProfiles
 
     public class ModernNumberBox : Control
     {
-        private const int BtnW = 24;
+        private int BtnW
+        {
+            get { return Math.Max(22, (int)Math.Round(24 * FluentNative.GetDpiScale(IsHandleCreated ? Handle : IntPtr.Zero))); }
+        }
 
         private readonly ThemePalette _p;
         private readonly TextBox _edit;
@@ -1072,10 +1094,17 @@ namespace NetcrazeProfiles
             LayoutEdit();
         }
 
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            LayoutEdit();
+        }
+
         private void LayoutEdit()
         {
-            _edit.Left = BtnW + 2;
-            _edit.Width = Math.Max(20, Width - BtnW * 2 - 4);
+            int bw = BtnW;
+            _edit.Left = bw + 2;
+            _edit.Width = Math.Max(18, Width - bw * 2 - 4);
             _edit.Top = Math.Max(2, (Height - _edit.PreferredHeight) / 2);
         }
 
@@ -1160,17 +1189,20 @@ namespace NetcrazeProfiles
             }
 
             // Crisp minus and plus glyphs
+            float s = FluentNative.GetDpiScale(IsHandleCreated ? Handle : IntPtr.Zero);
+            float arm = 4f * Math.Max(1f, s * 0.9f);
+            float penW = Math.Max(1.4f, 1.4f * s * 0.9f);
             float cy = Height * 0.5f;
             float mcx = MinusRect.X + MinusRect.Width * 0.5f;
             float pcx = PlusRect.X + PlusRect.Width * 0.5f;
-            using (Pen mpen = new Pen(_hoverPart == 1 ? _p.Text : _p.MutedText, 1.5f))
-            using (Pen ppen = new Pen(_hoverPart == 2 ? _p.Text : _p.MutedText, 1.5f))
+            using (Pen mpen = new Pen(_hoverPart == 1 ? _p.Text : _p.MutedText, penW))
+            using (Pen ppen = new Pen(_hoverPart == 2 ? _p.Text : _p.MutedText, penW))
             {
                 mpen.StartCap = LineCap.Round; mpen.EndCap = LineCap.Round;
                 ppen.StartCap = LineCap.Round; ppen.EndCap = LineCap.Round;
-                g.DrawLine(mpen, mcx - 4f, cy, mcx + 4f, cy);
-                g.DrawLine(ppen, pcx - 4f, cy, pcx + 4f, cy);
-                g.DrawLine(ppen, pcx, cy - 4f, pcx, cy + 4f);
+                g.DrawLine(mpen, mcx - arm, cy, mcx + arm, cy);
+                g.DrawLine(ppen, pcx - arm, cy, pcx + arm, cy);
+                g.DrawLine(ppen, pcx, cy - arm, pcx, cy + arm);
             }
 
             if (hasFocus)

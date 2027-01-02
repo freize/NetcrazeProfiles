@@ -927,7 +927,8 @@ namespace NetcrazeProfiles
                 TimeSpan t1, t2;
                 if (!ScheduleRule.TryParseTime(st, out t1) || !ScheduleRule.TryParseTime(en, out t2))
                 {
-                    MessageBox.Show(
+                    FluentMessageBox.Show(
+                        this,
                         L.T("Invalid time format. Use HH:mm (e.g. 23:00).", "Неверный формат времени. Используйте ЧЧ:мм (например, 23:00)."),
                         "Netcraze Profiles",
                         MessageBoxButtons.OK,
