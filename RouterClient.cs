@@ -1412,13 +1412,59 @@ namespace NetcrazeProfiles
             return CreateStatusIcon(Color.FromArgb(79, 70, 229), Color.FromArgb(16, 185, 129), "N");
         }
 
+        public static void DrawCenteredGlyph(Graphics g, string text, string fontName, FontStyle style, float emSizePx, Brush brush, float centerX, float centerY)
+        {
+            if (string.IsNullOrEmpty(text)) return;
+            try
+            {
+                using (FontFamily ff = ResolveFontFamily(fontName))
+                using (GraphicsPath gp = new GraphicsPath())
+                {
+                    gp.AddString(text, ff, (int)style, emSizePx, PointF.Empty, StringFormat.GenericTypographic);
+                    RectangleF b = gp.GetBounds();
+                    if (!b.IsEmpty && b.Width > 0f && b.Height > 0f)
+                    {
+                        using (Matrix m = new Matrix())
+                        {
+                            float halfPxOffset = (g.PixelOffsetMode == PixelOffsetMode.HighQuality || g.PixelOffsetMode == PixelOffsetMode.Half) ? 0.5f : 0f;
+                            m.Translate(centerX + halfPxOffset - (b.Left + b.Width * 0.5f), centerY + halfPxOffset - (b.Top + b.Height * 0.5f));
+                            gp.Transform(m);
+                        }
+                        g.FillPath(brush, gp);
+                        return;
+                    }
+                }
+            }
+            catch
+            {
+            }
+
+            using (Font f = new Font(fontName, emSizePx, style, GraphicsUnit.Pixel))
+            using (StringFormat sf = new StringFormat(StringFormat.GenericTypographic))
+            {
+                sf.Alignment = StringAlignment.Center;
+                sf.LineAlignment = StringAlignment.Center;
+                sf.FormatFlags = StringFormatFlags.NoWrap;
+                g.DrawString(text, f, brush, new PointF(centerX, centerY), sf);
+            }
+        }
+
+        private static FontFamily ResolveFontFamily(string fontName)
+        {
+            if (!string.IsNullOrEmpty(fontName))
+            {
+                try { return new FontFamily(fontName); } catch { }
+            }
+            return new FontFamily("Segoe UI");
+        }
+
         public static Icon CreateStatusIcon(Color topColor, Color bottomColor, string letter)
         {
             using (Bitmap bmp = new Bitmap(32, 32, System.Drawing.Imaging.PixelFormat.Format32bppArgb))
             using (Graphics g = Graphics.FromImage(bmp))
             {
                 g.SmoothingMode = SmoothingMode.AntiAlias;
-                g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+                g.PixelOffsetMode = PixelOffsetMode.HighQuality;
                 g.Clear(Color.Transparent);
 
                 Rectangle rect = new Rectangle(2, 2, 27, 27);
@@ -1430,15 +1476,14 @@ namespace NetcrazeProfiles
                     g.DrawPath(border, path);
                 }
 
-                using (Font f = new Font("Segoe UI", 14.5f, FontStyle.Bold, GraphicsUnit.Pixel))
+                float cx = rect.X + rect.Width * 0.5f;
+                float cy = rect.Y + rect.Height * 0.5f;
+                float fs = (letter != null && letter.Length > 1) ? 12.5f : 15.0f;
                 using (Brush shadow = new SolidBrush(Color.FromArgb(70, 0, 0, 0)))
                 using (Brush tb = new SolidBrush(Color.White))
                 {
-                    StringFormat sf = new StringFormat();
-                    sf.Alignment = StringAlignment.Center;
-                    sf.LineAlignment = StringAlignment.Center;
-                    g.DrawString(letter, f, shadow, new RectangleF(1.5f, 3f, 29f, 28f), sf);
-                    g.DrawString(letter, f, tb, new RectangleF(1.5f, 2f, 29f, 28f), sf);
+                    DrawCenteredGlyph(g, letter, ThemeHelper.DisplayFontName, FontStyle.Bold, fs, shadow, cx, cy + 1.0f);
+                    DrawCenteredGlyph(g, letter, ThemeHelper.DisplayFontName, FontStyle.Bold, fs, tb, cx, cy);
                 }
 
                 IntPtr hIcon = bmp.GetHicon();
@@ -1470,7 +1515,6 @@ namespace NetcrazeProfiles
             {
                 g.SmoothingMode = SmoothingMode.AntiAlias;
                 g.PixelOffsetMode = PixelOffsetMode.HighQuality;
-                g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
                 g.Clear(Color.Transparent);
 
                 // Crisp Windows 11 monochrome rounded-square outline
@@ -1481,16 +1525,13 @@ namespace NetcrazeProfiles
                     g.DrawPath(pen, path);
                 }
 
-                // Centered crisp letter/badge (no heavy background box!)
+                // Mathematically centered crisp letter/badge (exact glyph bounds inside the frame)
+                float cx = frame.X + frame.Width * 0.5f;
+                float cy = frame.Y + frame.Height * 0.5f;
                 float fs = txt.Length > 1 ? 13.0f : 16.5f;
-                using (Font f = new Font(ThemeHelper.DisplayFontName, fs, FontStyle.Bold, GraphicsUnit.Pixel))
                 using (Brush tb = new SolidBrush(fg))
                 {
-                    StringFormat sf = new StringFormat();
-                    sf.Alignment = StringAlignment.Center;
-                    sf.LineAlignment = StringAlignment.Center;
-                    sf.FormatFlags = StringFormatFlags.NoWrap;
-                    g.DrawString(txt, f, tb, new RectangleF(1.5f, 2.0f, 28f, 28f), sf);
+                    DrawCenteredGlyph(g, txt, ThemeHelper.DisplayFontName, FontStyle.Bold, fs, tb, cx, cy);
                 }
 
                 // Subtle corner indicator dot when Auto-switched or Temp timer is running

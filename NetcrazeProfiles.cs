@@ -12,9 +12,10 @@ using System.Windows.Forms;
 
 [assembly: AssemblyTitle("Netcraze Profiles")]
 [assembly: AssemblyProduct("Netcraze Profiles")]
+[assembly: AssemblyCompany("freize")]
 [assembly: AssemblyDescription("Netcraze Profiles — Keenetic / Netcraze policy switcher")]
-[assembly: AssemblyVersion("1.4.0.0")]
-[assembly: AssemblyFileVersion("1.4.0.0")]
+[assembly: AssemblyVersion("1.4.1.0")]
+[assembly: AssemblyFileVersion("1.4.1.0")]
 
 namespace NetcrazeProfiles
 {
@@ -331,6 +332,8 @@ namespace NetcrazeProfiles
         private DateTime _autoPauseUntilUtc = DateTime.MinValue;
         private DateTime _lastRouterRefresh = DateTime.MinValue;
         private DateTime _lastUpdateCheckAttempt = DateTime.MinValue;
+        private UpdateCheckResult _pendingUpdate;
+        private bool _updating;
         private FlyoutForm _flyout;
         private FluentMenuForm _fluentMenu;
         private EventLogForm _logForm;
@@ -831,6 +834,17 @@ namespace NetcrazeProfiles
             items.Add(FluentMenuItemData.Separator());
 
             // Utilities & Exit
+            if (_pendingUpdate != null && _pendingUpdate.HasUpdate)
+            {
+                UpdateCheckResult upd = _pendingUpdate;
+                string updLabel = _updating
+                    ? L.T("Installing update v" + upd.LatestVersion + "...", "Установка обновления v" + upd.LatestVersion + "...")
+                    : L.T("Install update v" + upd.LatestVersion, "Установить обновление v" + upd.LatestVersion);
+                FluentMenuItemData updItem = FluentMenuItemData.ActionItem(updLabel, FluentGlyphs.Sync, async () => await InstallUpdateAsync(upd));
+                updItem.HasGlyphColor = true;
+                updItem.GlyphColor = Color.FromArgb(16, 185, 129);
+                items.Add(updItem);
+            }
             items.Add(FluentMenuItemData.ActionItem(L.T("Monitoring...", "Мониторинг..."), FluentGlyphs.Chart, OpenMonitor));
             items.Add(FluentMenuItemData.ActionItem(L.T("Event log...", "Журнал событий..."), FluentGlyphs.History, OpenEventLog));
             items.Add(FluentMenuItemData.ActionItem(L.T("Check for updates", "Проверить обновления"), FluentGlyphs.Sync, async () => await CheckUpdatesAsync(true)));
@@ -1286,34 +1300,106 @@ namespace NetcrazeProfiles
 
             if (res.HasUpdate)
             {
+                _pendingUpdate = res;
                 string msg = L.T(
                     "New version available: v" + res.LatestVersion + " (current: v" + res.CurrentVersion + ")",
                     "Доступна новая версия: v" + res.LatestVersion + " (текущая: v" + res.CurrentVersion + ")");
                 EventLog.Add(LogLevel.Success, msg);
                 if (manual)
                 {
-                    DialogResult dr = MessageBox.Show(
-                        msg + L.T("\n\nOpen download page on GitHub?", "\n\nОткрыть страницу скачивания на GitHub?"),
-                        "Netcraze Profiles",
-                        MessageBoxButtons.YesNo,
-                        MessageBoxIcon.Information);
-                    if (dr == DialogResult.Yes)
+                    bool canAutoInstall = !string.IsNullOrEmpty(res.ExeUrl) || !string.IsNullOrEmpty(res.InstallerUrl);
+                    string body = msg;
+                    if (!string.IsNullOrEmpty(res.ReleaseNotes))
+                        body += "\n\n" + res.ReleaseNotes;
+                    if (canAutoInstall)
                     {
-                        try { Process.Start(res.ReleaseUrl); } catch { }
+                        body += L.T(
+                            "\n\nDownload and install automatically now?\nYes — download, verify SHA-256 & restart\nNo — open GitHub release page\nCancel — later",
+                            "\n\nСкачать и установить обновление автоматически?\n«Да» — скачать, проверить SHA-256 и перезапустить\n«Нет» — открыть страницу релиза на GitHub\n«Отмена» — позже");
+                        DialogResult dr = MessageBox.Show(
+                            body,
+                            "Netcraze Profiles",
+                            MessageBoxButtons.YesNoCancel,
+                            MessageBoxIcon.Information);
+                        if (dr == DialogResult.Yes)
+                        {
+                            await InstallUpdateAsync(res);
+                        }
+                        else if (dr == DialogResult.No)
+                        {
+                            try { Process.Start(res.ReleaseUrl); } catch { }
+                        }
+                    }
+                    else
+                    {
+                        DialogResult dr = MessageBox.Show(
+                            body + L.T("\n\nOpen download page on GitHub?", "\n\nОткрыть страницу скачивания на GitHub?"),
+                            "Netcraze Profiles",
+                            MessageBoxButtons.YesNo,
+                            MessageBoxIcon.Information);
+                        if (dr == DialogResult.Yes)
+                        {
+                            try { Process.Start(res.ReleaseUrl); } catch { }
+                        }
                     }
                 }
                 else
                 {
-                    ShowTip("Netcraze Profiles", msg, ToolTipIcon.Info);
+                    ShowTip(
+                        "Netcraze Profiles",
+                        msg + L.T("\nOpen tray menu to install.", "\nОткройте меню трея для установки."),
+                        ToolTipIcon.Info);
                 }
             }
-            else if (manual)
+            else
             {
-                string msg = L.T(
-                    "You are running the latest version (v" + res.CurrentVersion + ").",
-                    "Установлена актуальная версия (v" + res.CurrentVersion + ").");
-                EventLog.Add(LogLevel.Info, msg);
-                MessageBox.Show(msg, "Netcraze Profiles", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                _pendingUpdate = null;
+                if (manual)
+                {
+                    string msg = L.T(
+                        "You are running the latest version (v" + res.CurrentVersion + ").",
+                        "Установлена актуальная версия (v" + res.CurrentVersion + ").");
+                    EventLog.Add(LogLevel.Info, msg);
+                    MessageBox.Show(msg, "Netcraze Profiles", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                }
+            }
+        }
+
+        private async Task InstallUpdateAsync(UpdateCheckResult res)
+        {
+            if (res == null || _updating) return;
+            _updating = true;
+            try
+            {
+                string startMsg = L.T(
+                    "Downloading update v" + res.LatestVersion + " from GitHub...",
+                    "Загрузка обновления v" + res.LatestVersion + " с GitHub...");
+                EventLog.Add(LogLevel.Info, startMsg);
+                ShowTip("Netcraze Profiles", startMsg, ToolTipIcon.Info);
+
+                string err = await UpdateChecker.DownloadAndApplyUpdateAsync(res);
+                if (!string.IsNullOrEmpty(err))
+                {
+                    EventLog.Add(LogLevel.Error, L.T("Update failed: ", "Ошибка обновления: ") + err);
+                    DialogResult dr = MessageBox.Show(
+                        L.T("Could not install update automatically:\n", "Не удалось автоматически установить обновление:\n") + err +
+                        L.T("\n\nOpen download page on GitHub?", "\n\nОткрыть страницу скачивания на GitHub?"),
+                        "Netcraze Profiles",
+                        MessageBoxButtons.YesNo,
+                        MessageBoxIcon.Warning);
+                    if (dr == DialogResult.Yes && !string.IsNullOrEmpty(res.ReleaseUrl))
+                    {
+                        try { Process.Start(res.ReleaseUrl); } catch { }
+                    }
+                    return;
+                }
+
+                EventLog.Add(LogLevel.Success, L.T("Update verified (SHA-256). Restarting...", "Обновление проверено (SHA-256). Перезапуск..."));
+                ExitThread();
+            }
+            finally
+            {
+                _updating = false;
             }
         }
 

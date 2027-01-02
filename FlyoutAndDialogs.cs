@@ -925,9 +925,8 @@ namespace NetcrazeProfiles
                         Rectangle cr = new Rectangle(tr.Left + (tr.Width - sz) / 2, tr.Top + S(10), sz, sz);
                         using (Brush cbg = new SolidBrush(Color.FromArgb(30, _accentFg.R, _accentFg.G, _accentFg.B)))
                             g.FillEllipse(cbg, cr);
-                        using (Font bf = MakeDisplayFontPx(badge.Length > 1 ? 9.5f : 11.5f, FontStyle.Bold))
                         using (Brush btb = new SolidBrush(_accentFg))
-                            g.DrawString(badge, bf, btb, new RectangleF(cr.X, cr.Y, cr.Width, cr.Height), MakeCenterFormat());
+                            IconFactory.DrawCenteredGlyph(g, badge, ThemeHelper.DisplayFontName, FontStyle.Bold, Math.Max(8f, (badge.Length > 1 ? 9.5f : 11.5f) * _s), btb, cr.X + cr.Width * 0.5f, cr.Y + cr.Height * 0.5f);
 
                         using (Font tf = MakeUiFont(11.6f, FontStyle.Bold))
                         using (Brush tb = new SolidBrush(_accentFg))
@@ -939,9 +938,8 @@ namespace NetcrazeProfiles
                         Rectangle cr = new Rectangle(tr.Left + S(11), tr.Top + (tr.Height - sz) / 2, sz, sz);
                         using (Brush cbg = new SolidBrush(Color.FromArgb(30, _accentFg.R, _accentFg.G, _accentFg.B)))
                             g.FillEllipse(cbg, cr);
-                        using (Font bf = MakeDisplayFontPx(badge.Length > 1 ? 9.5f : 11.5f, FontStyle.Bold))
                         using (Brush btb = new SolidBrush(_accentFg))
-                            g.DrawString(badge, bf, btb, cr, MakeCenterFormat());
+                            IconFactory.DrawCenteredGlyph(g, badge, ThemeHelper.DisplayFontName, FontStyle.Bold, Math.Max(8f, (badge.Length > 1 ? 9.5f : 11.5f) * _s), btb, cr.X + cr.Width * 0.5f, cr.Y + cr.Height * 0.5f);
                         using (Font tf = MakeUiFont(12.2f, FontStyle.Bold))
                         using (Brush tb = new SolidBrush(_accentFg))
                             g.DrawString(shortName, tf, tb, new RectangleF(cr.Right + S(9), tr.Top, tr.Width - S(62), tr.Height), MakeTrimFormat(StringAlignment.Near));
@@ -964,9 +962,8 @@ namespace NetcrazeProfiles
                         using (Brush cbg = new SolidBrush(Color.FromArgb(dark ? 42 : 28, polColor.R, polColor.G, polColor.B)))
                             g.FillEllipse(cbg, cr);
                         Color fgLetter = dark ? ThemeHelper.Blend(polColor, Color.White, 0.35) : polColor;
-                        using (Font bf = MakeDisplayFontPx(badge.Length > 1 ? 9.5f : 11.5f, FontStyle.Bold))
                         using (Brush btb = new SolidBrush(fgLetter))
-                            g.DrawString(badge, bf, btb, cr, MakeCenterFormat());
+                            IconFactory.DrawCenteredGlyph(g, badge, ThemeHelper.DisplayFontName, FontStyle.Bold, Math.Max(8f, (badge.Length > 1 ? 9.5f : 11.5f) * _s), btb, cr.X + cr.Width * 0.5f, cr.Y + cr.Height * 0.5f);
                         using (Font tf = MakeUiFont(11.6f, FontStyle.Regular))
                         using (Brush tb = new SolidBrush(textPrimary))
                             g.DrawString(shortName, tf, tb, new RectangleF(tr.Left + S(4), tr.Top + S(35), tr.Width - S(8), S(20)), MakeTrimFormat(StringAlignment.Center));
@@ -978,9 +975,8 @@ namespace NetcrazeProfiles
                         using (Brush cbg = new SolidBrush(Color.FromArgb(dark ? 46 : 30, polColor.R, polColor.G, polColor.B)))
                             g.FillEllipse(cbg, cr);
                         Color fgLetter = dark ? ThemeHelper.Blend(polColor, Color.White, 0.35) : polColor;
-                        using (Font bf = MakeDisplayFontPx(badge.Length > 1 ? 9.5f : 11.5f, FontStyle.Bold))
                         using (Brush btb = new SolidBrush(fgLetter))
-                            g.DrawString(badge, bf, btb, cr, MakeCenterFormat());
+                            IconFactory.DrawCenteredGlyph(g, badge, ThemeHelper.DisplayFontName, FontStyle.Bold, Math.Max(8f, (badge.Length > 1 ? 9.5f : 11.5f) * _s), btb, cr.X + cr.Width * 0.5f, cr.Y + cr.Height * 0.5f);
                         using (Font tf = MakeUiFont(12.2f, FontStyle.Regular))
                         using (Brush tb = new SolidBrush(textPrimary))
                             g.DrawString(shortName, tf, tb, new RectangleF(cr.Right + S(9), tr.Top, tr.Width - S(48), tr.Height), MakeTrimFormat(StringAlignment.Near));
@@ -1204,10 +1200,9 @@ namespace NetcrazeProfiles
                 g.FillPath(bg, bp);
                 g.DrawPath(rp, bp);
             }
-            float bfs = (badge != null && badge.Length > 1) ? 11.5f : 14.5f;
-            using (Font bf = MakeDisplayFontPx(bfs, FontStyle.Bold))
+            float bfs = Math.Max(8f, ((badge != null && badge.Length > 1) ? 11.5f : 14.5f) * _s);
             using (Brush btb = new SolidBrush(fg))
-                g.DrawString(string.IsNullOrEmpty(badge) ? "?" : badge.ToUpperInvariant(), bf, btb, new RectangleF(br.X, br.Y + 0.5f, br.Width, br.Height), MakeCenterFormat());
+                IconFactory.DrawCenteredGlyph(g, string.IsNullOrEmpty(badge) ? "?" : badge.ToUpperInvariant(), ThemeHelper.DisplayFontName, FontStyle.Bold, bfs, btb, br.X + br.Width * 0.5f, br.Y + br.Height * 0.5f);
         }
 
         private void DrawSparkline(Graphics g, Rectangle card, Color textMuted, Color dividerCol)

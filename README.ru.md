@@ -142,6 +142,21 @@ build.bat
 - .NET Framework 4.7.2+ (предустановлен в современных версиях Windows)
 - Роутер Netcraze или Keenetic с доступом к RCI по HTTP/HTTPS в локальной сети
 
+---
+
+## Политика подписи кода и приватность
+
+- **Целостность сборок:** Официальные релизы собираются на GitHub-hosted Windows-раннерах через [`.github/workflows/release.yml`](.github/workflows/release.yml). К каждому релизу прикладываются контрольные суммы **SHA-256** и криптографическая аттестация **GitHub Artifact Attestations (SLSA Build Provenance)**. Проверить скачанный файл можно командами:
+  ```powershell
+  Get-FileHash -Algorithm SHA256 .\NetcrazeProfiles.exe
+  gh attestation verify .\NetcrazeProfiles.exe --repo freize/NetcrazeProfiles
+  ```
+- **Подпись Authenticode:** В CI заранее подготовлена бесплатная подпись открытого ПО через [SignPath Foundation](https://signpath.org/) (`signpath/github-action-submit-signing-request@v3`) — включается автоматически после одобрения проекта и добавления секретов.
+- **Роли в проекте:**
+  - Автор / Ревьюер / Утверждающий: [`@freize`](https://github.com/freize)
+- **Приватность:** Программа **не** собирает телеметрию, аналитику или отчёты о сбоях. Учётные данные роутера шифруются локально через Windows DPAPI и передаются только на указанный вами адрес роутера. Единственный внешний запрос — опциональная ежедневная проверка обновлений через GitHub Releases API (отключается в настройках).
+- **Лицензия:** [MIT License](LICENSE)
+
 <div align="center">
 <sub>Все скриншоты сделаны на демонстрационных данных — без реальных адресов, IP и токенов.</sub>
 </div>

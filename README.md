@@ -142,6 +142,21 @@ Build the installer (requires [Inno Setup 6](https://jrsoftware.org/isinfo.php))
 - .NET Framework 4.7.2+ (preinstalled on modern Windows)
 - Netcraze or Keenetic router with HTTP/HTTPS RCI access on your LAN
 
+---
+
+## Code Signing Policy & Privacy
+
+- **Build integrity:** Official releases are built transparently on GitHub-hosted Windows runners via [`.github/workflows/release.yml`](.github/workflows/release.yml). Every release publishes **SHA-256** checksums and cryptographic **GitHub Artifact Attestations (SLSA Build Provenance)**. Verify a downloaded file with:
+  ```powershell
+  Get-FileHash -Algorithm SHA256 .\NetcrazeProfiles.exe
+  gh attestation verify .\NetcrazeProfiles.exe --repo freize/NetcrazeProfiles
+  ```
+- **Authenticode signing:** CI is pre-wired for free open-source Windows code signing via [SignPath Foundation](https://signpath.org/) (`signpath/github-action-submit-signing-request@v3`) once enrolled.
+- **Team roles:**
+  - Committers / Reviewers / Approvers: [`@freize`](https://github.com/freize)
+- **Privacy:** This program does **not** collect telemetry, analytics, or crash reports. Router credentials are encrypted locally with Windows DPAPI and never leave your machine except to communicate with the router URL you configure. The only external request is an optional daily check against the GitHub Releases API (can be disabled in Settings).
+- **License:** [MIT License](LICENSE)
+
 <div align="center">
 <sub>All screenshots use synthetic demo data — no real router addresses, IPs, or tokens.</sub>
 </div>

@@ -30,6 +30,9 @@ on:
 
 permissions:
   contents: write
+  actions: read
+  id-token: write
+  attestations: write
 
 jobs:
   build:
@@ -184,6 +187,56 @@ jobs:
           powershell -NoProfile -ExecutionPolicy Bypass -File $smoke $exePath
           if ($LASTEXITCODE -ne 0) { throw "Smoke tests failed with exit code $LASTEXITCODE" }
 
+      - name: Check SignPath signing configuration
+        shell: pwsh
+        env:
+          SP_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+          SP_ORG: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          SP_PROJECT: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          SP_POLICY: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
+        run: |
+          $enabled = [bool]($env:SP_TOKEN -and $env:SP_ORG -and $env:SP_PROJECT -and $env:SP_POLICY)
+          "SIGNPATH_ENABLED=$($enabled.ToString().ToLowerInvariant())" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          if ($enabled) {
+            Write-Host "SignPath Authenticode signing ENABLED (project=$env:SP_PROJECT policy=$env:SP_POLICY)"
+          } else {
+            Write-Host "SignPath secrets/vars not configured — skipping Authenticode signing; SLSA build provenance attestation will still be published."
+          }
+
+      - name: Upload unsigned NetcrazeProfiles.exe for signing
+        id: upload-unsigned-exe
+        if: env.SIGNPATH_ENABLED == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-exe
+          path: NetcrazeProfiles.exe
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Sign NetcrazeProfiles.exe via SignPath Foundation
+        if: env.SIGNPATH_ENABLED == 'true'
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
+          artifact-configuration-slug: ${{ vars.SIGNPATH_EXE_CONFIG_SLUG || '' }}
+          github-artifact-id: ${{ steps.upload-unsigned-exe.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: signed-exe
+
+      - name: Replace NetcrazeProfiles.exe with signed binary
+        if: env.SIGNPATH_ENABLED == 'true'
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "signed-exe\NetcrazeProfiles.exe")) {
+            throw "Signed NetcrazeProfiles.exe not found in signed-exe/"
+          }
+          Move-Item -Force "signed-exe\NetcrazeProfiles.exe" "NetcrazeProfiles.exe"
+          $sig = Get-AuthenticodeSignature "NetcrazeProfiles.exe"
+          Write-Host "NetcrazeProfiles.exe signature status: $($sig.Status) ($($sig.SignerCertificate.Subject))"
+
       - name: Build per-user installer (Inno Setup)
         shell: pwsh
         run: |
@@ -207,12 +260,51 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit code $LASTEXITCODE" }
           if (-not (Test-Path "NetcrazeProfiles-Setup.exe")) { throw "NetcrazeProfiles-Setup.exe was not generated!" }
 
-      - name: Generate SHA256 checksums & build summary
+      - name: Upload unsigned installer for signing
+        id: upload-unsigned-setup
+        if: env.SIGNPATH_ENABLED == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-setup
+          path: NetcrazeProfiles-Setup.exe
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Sign NetcrazeProfiles-Setup.exe via SignPath Foundation
+        if: env.SIGNPATH_ENABLED == 'true'
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
+          artifact-configuration-slug: ${{ vars.SIGNPATH_SETUP_CONFIG_SLUG || '' }}
+          github-artifact-id: ${{ steps.upload-unsigned-setup.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: signed-setup
+
+      - name: Replace installer with signed binary
+        if: env.SIGNPATH_ENABLED == 'true'
         shell: pwsh
         run: |
-          $lines = @(
-            "### Netcraze Profiles $env:RELEASE_TAG",
-            "",
+          if (-not (Test-Path "signed-setup\NetcrazeProfiles-Setup.exe")) {
+            throw "Signed NetcrazeProfiles-Setup.exe not found in signed-setup/"
+          }
+          Move-Item -Force "signed-setup\NetcrazeProfiles-Setup.exe" "NetcrazeProfiles-Setup.exe"
+          $sig = Get-AuthenticodeSignature "NetcrazeProfiles-Setup.exe"
+          Write-Host "NetcrazeProfiles-Setup.exe signature status: $($sig.Status) ($($sig.SignerCertificate.Subject))"
+
+      - name: Attest build provenance (SLSA / GitHub Artifact Attestations)
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            NetcrazeProfiles.exe
+            NetcrazeProfiles-Setup.exe
+
+      - name: Generate SHA256 checksums, release notes & build summary
+        shell: pwsh
+        run: |
+          $table = @(
             "| File | Size | SHA-256 |",
             "| :--- | ---: | :--- |"
           )
@@ -221,12 +313,35 @@ jobs:
             $hash = (Get-FileHash -Algorithm SHA256 -Path $file).Hash.ToLowerInvariant()
             "$hash  $file" | Set-Content -Path "$file.sha256" -Encoding ASCII
             $kb = "{0:N1} KB" -f ($item.Length / 1024.0)
-            $lines += "| ``$file`` | $kb | ``$hash`` |"
+            $table += "| ``$file`` | $kb | ``$hash`` |"
             Write-Host "$file ($kb): $hash"
           }
+
+          $summary = @("### Netcraze Profiles $env:RELEASE_TAG", "") + $table
           if ($env:GITHUB_STEP_SUMMARY) {
-            $lines -join "`n" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+            $summary -join "`n" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
           }
+
+          $body = @()
+          if (Test-Path "RELEASE_NOTES.md") {
+            $body += (Get-Content "RELEASE_NOTES.md" -Raw -Encoding UTF8).Trim()
+            $body += ""
+            $body += "---"
+            $body += ""
+          }
+          $body += "### Файлы и проверка / Downloads & Verification"
+          $body += ""
+          $body += $table
+          $body += ""
+          $body += '```powershell'
+          $body += 'Get-FileHash -Algorithm SHA256 .\NetcrazeProfiles.exe'
+          $body += "gh attestation verify .\NetcrazeProfiles.exe --repo $env:GITHUB_REPOSITORY"
+          $body += '```'
+          if ($env:SIGNPATH_ENABLED -eq 'true') {
+            $body += ""
+            $body += "Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/)."
+          }
+          $body -join "`n" | Set-Content -Path "release_body.md" -Encoding UTF8
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
@@ -284,12 +399,21 @@ jobs:
           if ($LASTEXITCODE -eq 0) {
             gh release upload $tag @assets --clobber
             if ($LASTEXITCODE -ne 0) { throw "gh release upload failed with exit code $LASTEXITCODE" }
+            if (Test-Path "release_body.md") {
+              gh release edit $tag --title "Netcraze Profiles $tag" --notes-file "release_body.md"
+              if ($LASTEXITCODE -ne 0) { throw "gh release edit failed with exit code $LASTEXITCODE" }
+            }
           } else {
             $extra = @('--target', $targetSha)
             if ($env:IS_PRERELEASE -eq 'true') { $extra += '--prerelease' }
+            if (Test-Path "release_body.md") {
+              $extra += @('--notes-file', 'release_body.md')
+            } else {
+              $extra += '--generate-notes'
+            }
             gh release create $tag @assets `
               --title "Netcraze Profiles $tag" `
-              --generate-notes @extra
+              @extra
             if ($LASTEXITCODE -ne 0) { throw "gh release create failed with exit code $LASTEXITCODE" }
           }
           $url = "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/releases/tag/$tag"

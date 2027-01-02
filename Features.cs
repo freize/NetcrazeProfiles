@@ -1,12 +1,16 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Globalization;
+using System.IO;
 using System.Net;
 using System.Net.Http;
 using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
@@ -286,14 +290,11 @@ namespace NetcrazeProfiles
                 {
                     g.FillPath(bg, path);
                 }
-                float fontSize = b.Length > 1 ? size * 0.40f : size * 0.50f;
-                using (Font f = new Font("Segoe UI", fontSize, FontStyle.Bold, GraphicsUnit.Pixel))
+                g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                float fontSize = b.Length > 1 ? size * 0.42f : size * 0.52f;
                 using (Brush tb = new SolidBrush(Color.White))
                 {
-                    StringFormat sf = new StringFormat();
-                    sf.Alignment = StringAlignment.Center;
-                    sf.LineAlignment = StringAlignment.Center;
-                    g.DrawString(b, f, tb, new RectangleF(0, 0.5f, size, size), sf);
+                    IconFactory.DrawCenteredGlyph(g, b, ThemeHelper.DisplayFontName, FontStyle.Bold, fontSize, tb, rect.X + rect.Width * 0.5f, rect.Y + rect.Height * 0.5f);
                 }
             }
             return bmp;
@@ -449,8 +450,14 @@ namespace NetcrazeProfiles
         public bool HasUpdate { get; set; }
         public string CurrentVersion { get; set; }
         public string LatestVersion { get; set; }
+        public string TagName { get; set; }
         public string ReleaseUrl { get; set; }
+        public string ReleaseNotes { get; set; }
+        public string ExeUrl { get; set; }
+        public string ExeSha256Url { get; set; }
+        public long ExeSizeBytes { get; set; }
         public string InstallerUrl { get; set; }
+        public string InstallerSha256Url { get; set; }
         public string Error { get; set; }
     }
 
@@ -464,22 +471,26 @@ namespace NetcrazeProfiles
             return Assembly.GetExecutingAssembly().GetName().Version;
         }
 
+        public static string GetCurrentVersionText()
+        {
+            Version cur = GetCurrentVersion();
+            return cur.Major + "." + cur.Minor + "." + Math.Max(0, cur.Build);
+        }
+
         public static async Task<UpdateCheckResult> CheckAsync()
         {
             Version cur = GetCurrentVersion();
             UpdateCheckResult res = new UpdateCheckResult
             {
-                CurrentVersion = cur.Major + "." + cur.Minor + "." + cur.Build,
+                CurrentVersion = cur.Major + "." + cur.Minor + "." + Math.Max(0, cur.Build),
                 ReleaseUrl = ReleasesPageUrl
             };
 
             try
             {
                 ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
-                using (HttpClient http = new HttpClient())
+                using (HttpClient http = CreateHttpClient(res.CurrentVersion, TimeSpan.FromSeconds(10)))
                 {
-                    http.Timeout = TimeSpan.FromSeconds(10);
-                    http.DefaultRequestHeaders.UserAgent.ParseAdd("NetcrazeProfiles/" + res.CurrentVersion);
                     http.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");
 
                     string body = await http.GetStringAsync(LatestApiUrl);
@@ -492,9 +503,12 @@ namespace NetcrazeProfiles
                     }
 
                     string tag = Convert.ToString(d["tag_name"]) ?? "";
+                    res.TagName = tag;
                     res.LatestVersion = tag.TrimStart('v', 'V');
                     if (d.ContainsKey("html_url") && d["html_url"] != null)
                         res.ReleaseUrl = Convert.ToString(d["html_url"]);
+                    if (d.ContainsKey("body") && d["body"] != null)
+                        res.ReleaseNotes = TrimReleaseNotes(Convert.ToString(d["body"]));
 
                     if (d.ContainsKey("assets"))
                     {
@@ -506,10 +520,30 @@ namespace NetcrazeProfiles
                                 Dictionary<string, object> a = item as Dictionary<string, object>;
                                 if (a == null) continue;
                                 string name = a.ContainsKey("name") ? Convert.ToString(a["name"]) : "";
-                                if (name.EndsWith("Setup.exe", StringComparison.OrdinalIgnoreCase) && a.ContainsKey("browser_download_url"))
+                                string dlUrl = a.ContainsKey("browser_download_url") ? Convert.ToString(a["browser_download_url"]) : "";
+                                if (string.IsNullOrEmpty(name) || string.IsNullOrEmpty(dlUrl)) continue;
+
+                                if (string.Equals(name, "NetcrazeProfiles.exe", StringComparison.OrdinalIgnoreCase))
                                 {
-                                    res.InstallerUrl = Convert.ToString(a["browser_download_url"]);
-                                    break;
+                                    res.ExeUrl = dlUrl;
+                                    if (a.ContainsKey("size") && a["size"] != null)
+                                    {
+                                        long sz;
+                                        if (long.TryParse(Convert.ToString(a["size"]), NumberStyles.Integer, CultureInfo.InvariantCulture, out sz))
+                                            res.ExeSizeBytes = sz;
+                                    }
+                                }
+                                else if (string.Equals(name, "NetcrazeProfiles.exe.sha256", StringComparison.OrdinalIgnoreCase))
+                                {
+                                    res.ExeSha256Url = dlUrl;
+                                }
+                                else if (name.EndsWith("Setup.exe", StringComparison.OrdinalIgnoreCase))
+                                {
+                                    res.InstallerUrl = dlUrl;
+                                }
+                                else if (name.EndsWith("Setup.exe.sha256", StringComparison.OrdinalIgnoreCase))
+                                {
+                                    res.InstallerSha256Url = dlUrl;
                                 }
                             }
                         }
@@ -528,6 +562,268 @@ namespace NetcrazeProfiles
                 res.Error = ex.Message;
             }
             return res;
+        }
+
+        public static bool IsAllowedDownloadUrl(string url)
+        {
+            if (string.IsNullOrWhiteSpace(url)) return false;
+            Uri uri;
+            if (!Uri.TryCreate(url, UriKind.Absolute, out uri)) return false;
+            if (!string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)) return false;
+            string host = (uri.Host ?? "").ToLowerInvariant();
+            return host == "github.com" ||
+                   host.EndsWith(".github.com", StringComparison.OrdinalIgnoreCase) ||
+                   host.EndsWith(".githubusercontent.com", StringComparison.OrdinalIgnoreCase);
+        }
+
+        public static async Task<string> DownloadAndApplyUpdateAsync(UpdateCheckResult info)
+        {
+            if (info == null) return L.T("No update metadata.", "Нет данных об обновлении.");
+
+            string currentExe = Application.ExecutablePath;
+            string exeDir = Path.GetDirectoryName(currentExe);
+            if (string.IsNullOrEmpty(exeDir)) return L.T("Cannot determine app directory.", "Не удалось определить папку приложения.");
+
+            bool dirWritable = CanWriteDirectory(exeDir);
+            bool useExe = dirWritable && !string.IsNullOrEmpty(info.ExeUrl);
+            bool useInstaller = !useExe && !string.IsNullOrEmpty(info.InstallerUrl);
+
+            if (!useExe && !useInstaller)
+            {
+                return L.T("Release does not contain a compatible Windows binary.", "В релизе нет подходящего файла для Windows.");
+            }
+
+            string targetUrl = useExe ? info.ExeUrl : info.InstallerUrl;
+            string shaUrl = useExe ? info.ExeSha256Url : info.InstallerSha256Url;
+            if (!IsAllowedDownloadUrl(targetUrl))
+            {
+                return L.T("Blocked untrusted download URL.", "Заблокирован недоверенный URL загрузки.");
+            }
+
+            string tempPath = useExe
+                ? Path.Combine(exeDir, "NetcrazeProfiles.update.exe")
+                : Path.Combine(Path.GetTempPath(), "NetcrazeProfiles-Setup-" + SanitizeFilePart(info.LatestVersion) + ".exe");
+
+            try
+            {
+                ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
+                using (HttpClient http = CreateHttpClient(GetCurrentVersionText(), TimeSpan.FromMinutes(2)))
+                {
+                    if (File.Exists(tempPath))
+                    {
+                        try { File.Delete(tempPath); } catch { }
+                    }
+
+                    using (HttpResponseMessage resp = await http.GetAsync(targetUrl, HttpCompletionOption.ResponseHeadersRead))
+                    {
+                        resp.EnsureSuccessStatusCode();
+                        if (resp.RequestMessage != null && resp.RequestMessage.RequestUri != null &&
+                            !IsAllowedDownloadUrl(resp.RequestMessage.RequestUri.ToString()))
+                        {
+                            return L.T("Blocked untrusted redirect URL.", "Заблокировано недоверенное перенаправление.");
+                        }
+
+                        using (Stream src = await resp.Content.ReadAsStreamAsync())
+                        using (FileStream dst = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None))
+                        {
+                            await src.CopyToAsync(dst);
+                        }
+                    }
+
+                    FileInfo fi = new FileInfo(tempPath);
+                    if (!fi.Exists || fi.Length < 50 * 1024)
+                    {
+                        SafeDelete(tempPath);
+                        return L.T("Downloaded file is too small or incomplete.", "Скачанный файл слишком мал или повреждён.");
+                    }
+
+                    if (!HasMzHeader(tempPath))
+                    {
+                        SafeDelete(tempPath);
+                        return L.T("Downloaded file is not a valid Windows executable.", "Скачанный файл не является исполняемым файлом Windows.");
+                    }
+
+                    if (!string.IsNullOrEmpty(shaUrl) && IsAllowedDownloadUrl(shaUrl))
+                    {
+                        string shaText = await http.GetStringAsync(shaUrl);
+                        string expectedHash = ParseSha256Text(shaText);
+                        if (!string.IsNullOrEmpty(expectedHash))
+                        {
+                            string actualHash = ComputeFileSha256(tempPath);
+                            if (!string.Equals(actualHash, expectedHash, StringComparison.OrdinalIgnoreCase))
+                            {
+                                SafeDelete(tempPath);
+                                return L.T(
+                                    "SHA-256 verification failed. Update aborted.",
+                                    "Проверка контрольной суммы SHA-256 не пройдена. Обновление отменено.");
+                            }
+                        }
+                    }
+                }
+
+                if (useExe)
+                {
+                    StartSelfReplaceHelper(Process.GetCurrentProcess().Id, tempPath, currentExe);
+                }
+                else
+                {
+                    ProcessStartInfo psi = new ProcessStartInfo
+                    {
+                        FileName = tempPath,
+                        Arguments = "/SILENT /CLOSEAPPLICATIONS /RESTARTAPPLICATIONS",
+                        UseShellExecute = true
+                    };
+                    Process.Start(psi);
+                }
+                return null;
+            }
+            catch (Exception ex)
+            {
+                SafeDelete(tempPath);
+                return ex.Message;
+            }
+        }
+
+        private static void StartSelfReplaceHelper(int targetPid, string newExe, string targetExe)
+        {
+            string scriptPath = Path.Combine(Path.GetTempPath(), "netcraze-selfupdate-" + targetPid + ".ps1");
+            string script =
+                "param([int]$TargetPid, [string]$NewExe, [string]$TargetExe)\r\n" +
+                "$ErrorActionPreference = 'SilentlyContinue'\r\n" +
+                "for ($i = 0; $i -lt 40; $i++) {\r\n" +
+                "    $p = Get-Process -Id $TargetPid -ErrorAction SilentlyContinue\r\n" +
+                "    if (-not $p) { break }\r\n" +
+                "    Start-Sleep -Milliseconds 300\r\n" +
+                "}\r\n" +
+                "$bak = $TargetExe + '.bak'\r\n" +
+                "$swapped = $false\r\n" +
+                "for ($i = 0; $i -lt 10; $i++) {\r\n" +
+                "    try {\r\n" +
+                "        if (Test-Path -LiteralPath $TargetExe) {\r\n" +
+                "            Copy-Item -LiteralPath $TargetExe -Destination $bak -Force -ErrorAction Stop\r\n" +
+                "        }\r\n" +
+                "        Move-Item -LiteralPath $NewExe -Destination $TargetExe -Force -ErrorAction Stop\r\n" +
+                "        $swapped = $true\r\n" +
+                "        break\r\n" +
+                "    } catch {\r\n" +
+                "        Start-Sleep -Milliseconds 500\r\n" +
+                "    }\r\n" +
+                "}\r\n" +
+                "if ($swapped) {\r\n" +
+                "    $wd = Split-Path -Parent $TargetExe\r\n" +
+                "    Start-Process -FilePath $TargetExe -WorkingDirectory $wd\r\n" +
+                "}\r\n" +
+                "Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue\r\n";
+
+            File.WriteAllText(scriptPath, script, new UTF8Encoding(true));
+
+            ProcessStartInfo psi = new ProcessStartInfo
+            {
+                FileName = "powershell.exe",
+                Arguments = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"" + scriptPath +
+                            "\" -TargetPid " + targetPid +
+                            " -NewExe \"" + newExe +
+                            "\" -TargetExe \"" + targetExe + "\"",
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                WindowStyle = ProcessWindowStyle.Hidden
+            };
+            Process.Start(psi);
+        }
+
+        private static HttpClient CreateHttpClient(string versionText, TimeSpan timeout)
+        {
+            HttpClient http = new HttpClient();
+            http.Timeout = timeout;
+            http.DefaultRequestHeaders.UserAgent.ParseAdd("NetcrazeProfiles/" + (versionText ?? "1.0.0"));
+            return http;
+        }
+
+        private static bool CanWriteDirectory(string dir)
+        {
+            try
+            {
+                string probe = Path.Combine(dir, ".ncp-write-test-" + Guid.NewGuid().ToString("N"));
+                File.WriteAllText(probe, "ok");
+                File.Delete(probe);
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private static bool HasMzHeader(string path)
+        {
+            using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                if (fs.Length < 2) return false;
+                int b0 = fs.ReadByte();
+                int b1 = fs.ReadByte();
+                return b0 == 0x4D && b1 == 0x5A;
+            }
+        }
+
+        private static string ParseSha256Text(string text)
+        {
+            if (string.IsNullOrWhiteSpace(text)) return null;
+            string trimmed = text.Trim();
+            string[] parts = trimmed.Split(new char[] { ' ', '\t', '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+            if (parts.Length == 0) return null;
+            string candidate = parts[0].Trim();
+            if (candidate.Length != 64) return null;
+            for (int i = 0; i < candidate.Length; i++)
+            {
+                char c = candidate[i];
+                bool isHex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+                if (!isHex) return null;
+            }
+            return candidate.ToLowerInvariant();
+        }
+
+        private static string ComputeFileSha256(string path)
+        {
+            using (SHA256Managed sha = new SHA256Managed())
+            using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                byte[] hash = sha.ComputeHash(fs);
+                StringBuilder sb = new StringBuilder(hash.Length * 2);
+                for (int i = 0; i < hash.Length; i++)
+                    sb.Append(hash[i].ToString("x2"));
+                return sb.ToString();
+            }
+        }
+
+        private static void SafeDelete(string path)
+        {
+            try
+            {
+                if (!string.IsNullOrEmpty(path) && File.Exists(path))
+                    File.Delete(path);
+            }
+            catch { }
+        }
+
+        private static string SanitizeFilePart(string s)
+        {
+            if (string.IsNullOrEmpty(s)) return "latest";
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < s.Length; i++)
+            {
+                char c = s[i];
+                if (char.IsLetterOrDigit(c) || c == '.' || c == '-' || c == '_')
+                    sb.Append(c);
+            }
+            return sb.Length > 0 ? sb.ToString() : "latest";
+        }
+
+        private static string TrimReleaseNotes(string body)
+        {
+            if (string.IsNullOrWhiteSpace(body)) return "";
+            string clean = body.Trim().Replace("\r\n", "\n");
+            if (clean.Length > 360) clean = clean.Substring(0, 357).TrimEnd() + "...";
+            return clean;
         }
 
         private static Version ParseSimpleVersion(string s)
